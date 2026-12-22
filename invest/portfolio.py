@@ -289,6 +289,8 @@ def state(con, today: date | None = None) -> dict:
         years=sorted({int(t["ts"][:4]) for t in txns}, reverse=True))
     summary["until"] = c["cov"].all[-1][1].isoformat() if c["cov"].all else None
     summary["cfd"] = _cfd_total(c["docs"])
+    summary["why"] = _why_no_return(opened, live_share, first, today, summary)
+    summary["money"] = _money(txns, cost, summary["realised"], timeline, c["docs"])
     weights = [p["weight"] for p in opened]
     hhi = sum(w * w for w in weights)
     alloc = dict(effective=1 / hhi if hhi else 0, top5=sum(sorted(weights, reverse=True)[:5]),
@@ -300,6 +302,44 @@ def state(con, today: date | None = None) -> dict:
     st["status"] = _status(c, st["documents"], today)
     st["signals"] = _signals(st, book, info, today)
     return st
+
+
+def _why_no_return(opened, live_share: float, first: str | None, today: date, s: dict) -> str:
+    """Porque é que falta uma taxa anual; vazio quando ambas existem."""
+    if not first or (s["xirr"] is not None and s["twr"] and s["twr"]["annual"] is not None):
+        return ""
+    if live_share <= .9:
+        lack = [p["ticker"] for p in opened if not p["live"]]
+        return (f"Só {live_share:.0%} do valor da carteira tem cotação de mercado, e são precisos mais de 90%. "
+                "Carrega em «Atualizar cotações», em Documentos. "
+                f"Sem cotação: {', '.join(lack[:12])}{f' e mais {len(lack) - 12}' if len(lack) > 12 else ''}.")
+    days = (today - date.fromisoformat(first)).days
+    if days < 365:
+        return f"A carteira tem {days} dias. O retorno do teu dinheiro aparece ao fim de 3 meses e o da carteira ao fim de um ano."
+    return "Os movimentos importados não permitem calcular uma taxa anual fiável."
+
+
+def _money(txns, cost: float, realised: float, timeline, docs) -> dict:
+    """De onde veio e onde está o dinheiro da conta Invest: entradas + ganhos = custo das posições + dinheiro parado."""
+    rows = [t for t in txns if t["notes"] != "Conta CFD"]            # os juros da conta CFD não passam por aqui
+    signed = lambda t: abs(float(t["total"])) * (-1 if t["kind"] == "buy" else 1) if t["kind"] in ("buy", "sell") else float(t["total"])
+    tot = lambda *k: sum(signed(t) for t in rows if t["kind"] in k)
+    main = ("deposit", "withdrawal", "dividend", "interest", "lending", "buy", "sell")
+    out = dict(deposits=tot("deposit"), withdrawals=tot("withdrawal"), dividends=tot("dividend"), interest=tot("interest", "lending"),
+               realised=realised, other=sum(signed(t) for t in rows if t["kind"] not in main), cost=cost, cash=sum(map(signed, rows)),
+               sold=tot("sell"), bought=-tot("buy"))
+    # vendas sem compra conhecida: o dinheiro entrou, mas não há ganho calculado
+    out["unknown"] = out["cash"] + cost - sum(out[k] for k in ("deposits", "withdrawals", "dividends", "interest", "realised", "other"))
+    # o extrato mais recente diz quanto havia na conta e quanto era valorização: a diferença é custo + dinheiro parado
+    costs, best = {p["d"]: p["cost"] for p in timeline}, None
+    for d in ledger.fresh_pdfs(docs):
+        v, u = (d["payload"]["summary"].get(k) for k in ("account_value", "unrealised"))
+        if v is not None and u is not None and d["end"] in costs and (best is None or d["end"] > best["day"]):
+            calc = costs[d["end"]] + sum(signed(t) for t in rows if t["ts"][:10] <= d["end"])
+            pdf = float(v) - float(u)
+            best = dict(day=d["end"], pdf=pdf, calc=calc, ok=abs(pdf - calc) <= max(2, abs(pdf) * .002))
+    out["check"] = best
+    return out
 
 
 def _cfd_total(docs) -> float | None:

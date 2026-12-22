@@ -310,3 +310,16 @@ def test_incomplete_rows_never_break_the_pages(tmp_path, monkeypatch, action):
                                  make_csv(buy("2024-05-02 10:00:00+00:00", "1", "10", "10"), odd | {k: "" for k in blank}))
             portfolio.state(con, TODAY)
             portfolio.irs(portfolio.load(con, TODAY), 2024, TODAY)
+
+
+def test_money_in_equals_cost_plus_cash(con):
+    from conftest import buy, make_csv, sell
+    cash = lambda a, v: {"Action": a, "Time (UTC)": "2024-01-02 10:00:00", "Total": v, "Currency (Total)": "EUR", "ID": a}
+    importer.import_file(con, "from_2024-01-01_to_2024-12-31_x.csv", make_csv(
+        cash("Deposit", "1000"), cash("Withdrawal", "-100"), cash("Interest on cash", "2"), buy("2024-02-01 10:00:00", "10", "50", "500"),
+        sell("2024-03-01 10:00:00", "4", "60", "240"), sell("2024-03-02 10:00:00", "1", "7", "7", isin="US5949181045", t="MSFT")))
+    s = portfolio.state(con, TODAY)["summary"]
+    m = s["money"]
+    assert (m["cost"], m["cash"], m["realised"], m["sold"], m["unknown"]) == pytest.approx((300, 649, 40, 247, 7))
+    assert m["deposits"] + m["withdrawals"] + m["interest"] + m["realised"] + m["unknown"] == pytest.approx(m["cost"] + m["cash"])
+    assert s["xirr"] is None and "0% do valor" in s["why"] and "AAPL" in s["why"]

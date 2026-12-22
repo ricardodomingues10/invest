@@ -9,6 +9,20 @@ const title = p => `<button class="link" data-isin="${esc(p.isin)}">${esc(p.tick
 const open = () => S.positions.filter(p => p.open);
 const shift = (iso, d) => { const x = new Date(iso + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() + d); return x.toISOString().slice(0, 10); };
 
+function money(m) {
+  const row = (t, v, note, b) => `<tr><td class="l wrap">${b ? `<b>${t}</b>` : t}${note ? `<small style="white-space:normal;max-width:none">${note}</small>` : ""}</td><td>${b ? `<b>${eur(v)}</b>` : sgn(v)}</td></tr>`;
+  const opt = (t, v, note) => Math.abs(v) > .004 ? row(t, v, note) : "";
+  const total = m.cost + m.cash;
+  return `<details style="margin-top:14px"><summary>Como os depósitos se transformam no custo das posições</summary><table style="max-width:680px;margin-top:10px"><tbody>
+    ${row("Depósitos", m.deposits, "Inclui o que voltou da conta CFD")}${row("Levantamentos", m.withdrawals, "Inclui o que foi para a conta CFD")}
+    ${row("Ganho das vendas", m.realised, `Só o ganho. Vendeste ${eur(m.sold)}, mas o resto desse valor é o custo do que vendeste`)}
+    ${row("Dividendos líquidos", m.dividends)}${row("Juros e empréstimo de ações", m.interest)}${opt("Taxas, cartão e acertos", m.other)}
+    ${opt("Vendas sem compra conhecida", m.unknown, "O dinheiro entrou, mas falta o custo para calcular o ganho")}
+    ${row("Total a justificar", total, "", 1)}${row("Custo das posições abertas", m.cost, "", 1)}${row("Dinheiro por investir", m.cash, "", 1)}</tbody></table>
+    ${m.cash < -1 ? `<p class="alert critical">O dinheiro por investir dá negativo, o que não é possível: faltam depósitos ou vendas nos ficheiros importados. Vê «Estado dos dados» em Documentos.</p>` : ""}
+    ${m.check ? `<p class="small">${icon(m.check.ok ? "good" : "critical")} Em ${day(m.check.day)}, o extrato indica ${eur(m.check.pdf)} (valor da conta menos a valorização) e os teus movimentos dão ${eur(m.check.calc)}.</p>` : ""}</details>`;
+}
+
 const views = {
   painel() {
     const s = S.summary;
@@ -28,6 +42,8 @@ const views = {
         <div class="keys">${parts.map(p => `<span><i class="dot" style="background:var(${p[2]})"></i>${p[0]} <b class="${p[1] < 0 ? "neg" : ""}">${sgn(p[1])}</b></span>`).join("")}</div>${s.cfd ? `<p class="small muted" style="margin:8px 0 0">Não inclui os CFD, com um resultado de <b class="${cls(s.cfd)}">${sgn(s.cfd)}</b> depois dos juros a um dia.</p>` : ""}</div></div>
     ${facts([["Custo das posições", eur(s.cost)], ["Retorno anual do teu dinheiro", pct(s.xirr, 1), "XIRR"], ["Retorno anual da carteira", pct(s.twr?.annual, 1), "TWR"],
       ["Dividendos em 12 meses", eur(s.div12), `${eur(s.div12 / 12)}/mês`], ["Custos pagos", eur(s.fees), pct(S.costs.share) + " do volume"]])}
+    ${s.why ? `<p class="alert warning" style="margin-top:14px"><b>Retorno anual por calcular.</b> ${esc(s.why)}</p>` : ""}
+    ${money(s.money)}
     <section><div class="bar"><h2>Como estão a crescer</h2><div class="form" style="margin:0">${seg("mode", [["valor", "Valor e custo"], ["ganho", "Ganho"], ["indice", "Contra o índice"]])}${seg("range", [["182", "6 meses"], ["365", "1 ano"], ["1095", "3 anos"], ["all", "Tudo"]])}</div></div>
       <div class="chart l" id="c-growth"></div><p class="small muted" id="growth-note"></p></section>
     <div class="cols wide"><section><h2>Em que estás a investir</h2>${hbars(open().slice(0, 10).map(p => ({ name: p.ticker, value: p.value, isin: p.isin })), s.value)}
