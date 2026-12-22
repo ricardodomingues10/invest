@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from . import db
-from .util import CENT, ZERO
+from .util import CENT, ZERO, eur, pt_date
 
 GROUPS = {"buy": "orders", "sell": "orders", "dividend": "dividends", "interest": "interest", "lending": "lending",
           "deposit": "cash", "withdrawal": "cash"}
@@ -133,6 +133,38 @@ def _iso(alias, x) -> str:
     return alias.get(x["isin"], x["isin"])
 
 
+NO_ISIN = "SEM-"
+SECURITY = ("buy", "sell", "dividend", "split_open", "split_close")
+
+
+def identify(rows, pdfs, alias) -> None:
+    """Dá um título às linhas que vêm sem ISIN, como os ajustes a dividendos.
+
+    Procura pelo ticker, depois pelo mesmo pagamento num extrato. O que sobra fica em «Título por identificar»:
+    continua a contar para os totais e pode ser corrigido na ficha.
+    """
+    lost = [t for t in rows if t["kind"] in SECURITY and not t["isin"]]
+    if not lost:
+        return
+    by_ticker, paid = defaultdict(set), defaultdict(set)
+    seen = {(t["ts"][:10], t["isin"]) for t in rows if t["kind"] == "dividend" and t["isin"]}
+    for x in rows + [x for d in pdfs for k in ("dividends", "positions", "closed") for x in d["payload"][k]]:
+        if x["isin"] and x.get("ticker"):
+            by_ticker[x["ticker"]].add(_iso(alias, x))
+    for d in pdfs:
+        for x in d["payload"]["dividends"]:
+            if x["isin"] and x["date"] and (x["date"][:10], _iso(alias, x)) not in seen:
+                paid[x["date"][:10]].add((_iso(alias, x), Decimal(x["net"])))
+    for t in lost:
+        found = by_ticker.get(t["ticker"], set()) if t["ticker"] else \
+            {i for i, net in paid[t["ts"][:10]] if abs(net - t["total"]) <= CENT} if t["kind"] == "dividend" else set()
+        if len(found) == 1:
+            t["isin"] = next(iter(found))
+        else:
+            t["isin"] = NO_ISIN + (t["ticker"] or "ISIN")
+            t["ticker"], t["name"] = t["ticker"] or "?", t["name"] or "Título por identificar"
+
+
 def pair(csv_rows, pdf_rows, days: int = 1) -> tuple[list, list, list]:
     """Emparelha movimentos iguais de duas fontes: mesmo tipo, título e quantidade, em datas próximas.
 
@@ -211,6 +243,7 @@ def build(con, today: date):
                 for r in d["payload"]["dividends"] if r["date"] and r["country"]}
     for t in raw:
         t["approx"], t["isin"], t["country"] = False, _iso(alias, t), ""
+    identify(raw, pdfs, alias)
     cross = cross_check(raw, pdfs, alias, csv_cov, act_cov, official)
     csv_ids = {t["ext_id"] for t in raw if t["source"] == "csv" and t["ext_id"]}
     out, unconverted = [], defaultdict(int)
@@ -301,6 +334,12 @@ def build(con, today: date):
             diff = v - have[(year, kind, "")][0]
             if diff > CENT:
                 out.append(_pseudo(kind, f"{year}-12-31 00:00:00", "", "", "", diff, ZERO, note="Total anual do extrato PDF", approx=True))
+    identify(out, pdfs, alias)
+    lost = [t for t in out if t["isin"].startswith(NO_ISIN)]
+    if lost:
+        warnings.append("Movimentos sem título identificado: " + "; ".join(
+            f"{pt_date(t['ts'])} {t['action']} {t['ticker'].strip('?')} {eur(t['total'])}".replace("  ", " ") for t in lost[:8])
+            + (f" e mais {len(lost) - 8}" if len(lost) > 8 else "") + ". Contam para os totais, mas o IRS precisa do país: abre «?» ou o título em Dividendos e define-o na ficha.")
     order = {"split_close": 0, "split_open": 1, "buy": 2}
     out.sort(key=lambda t: (t["ts"], order.get(t["kind"], 3), t["uid"]))
 
@@ -319,6 +358,10 @@ def build(con, today: date):
                 q[_iso(alias, x)] += Decimal(x["qty"])
             for isin in traded:
                 evidence[isin].append((d["end"], "snapshot", {q.get(isin, ZERO)}))
+    fixes = [t for t in out if t["kind"] == "adjust" and t["total"]]
+    if fixes:
+        warnings.append(f"A Trading 212 fez {len(fixes)} acertos de resultado, no total de {eur(sum(t['total'] for t in fixes))}. "
+                        "Não entram nas mais-valias do IRS: confirma a que venda pertencem.")
     for v in evidence.values():
         v.sort(key=lambda e: (e[0], e[1]))
     if cross and cross["only_pdf"]:

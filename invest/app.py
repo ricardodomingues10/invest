@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import os
+import traceback
 import re
 from datetime import date
 from decimal import Decimal
@@ -40,6 +41,14 @@ async def guard(request: Request, call_next):
 
 def out(o):
     return JSONResponse(jsonable_encoder(o, custom_encoder={Decimal: float}))
+
+
+@app.exception_handler(Exception)
+def crashed(request: Request, e: Exception):
+    """Diz onde falhou, sem valores da carteira; o detalhe completo fica na consola."""
+    at = traceback.extract_tb(e.__traceback__)[-1]
+    return JSONResponse({"detail": f"Erro interno: {type(e).__name__} em {Path(at.filename).name}, linha {at.lineno}. "
+                                   "Os teus dados estão guardados. Envia esta linha para corrigir."}, 500)
 
 
 @app.get("/api/state")

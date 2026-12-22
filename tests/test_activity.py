@@ -268,3 +268,45 @@ def test_sale_without_purchase_is_not_reported_as_confirmed(con):
     importer.import_file(con, "from_2024-01-01_to_2024-12-31_x.csv", make_csv(sell("2024-05-02 10:00:00+00:00", "1", "10", "10")))
     y = next(x for x in portfolio.state(con, TODAY)["status"] if x["year"] == 2024)
     assert y["level"] == "critical" and any("custo de compra" in m for m in y["missing"])
+
+
+def adjustment(total, **k):
+    return {"Action": "Dividend adjustment", "Time (UTC)": "2024-09-03 10:00:00+00:00", "Total": total, "Currency (Total)": "EUR", "ID": "adj"} | k
+
+
+@pytest.mark.parametrize("total", ["0.40", "-0.40", "0", ""])
+def test_dividend_without_security_does_not_break_anything(con, total):
+    from conftest import buy, make_csv
+    importer.import_file(con, "from_2024-01-01_to_2024-12-31_x.csv", make_csv(buy("2024-05-02 10:00:00+00:00", "1", "10", "10"), adjustment(total)))
+    s = portfolio.state(con, TODAY)
+    assert s["summary"]["dividends"] == pytest.approx(float(total or 0)) and any("sem título identificado" in w for w in s["warnings"])
+    r = portfolio.irs(portfolio.load(con, TODAY), 2024, TODAY)
+    assert [x["country"] for x in r["j8a"]] == ["?"] and any("sem código de país" in m for _, m in r["alerts"])
+
+
+def test_dividend_without_isin_is_matched_by_ticker(con):
+    from conftest import buy, make_csv
+    importer.import_file(con, "a.csv", make_csv(buy("2024-05-02 10:00:00+00:00", "1", "10", "10"), adjustment("0.40", Ticker="AAPL")))
+    s = portfolio.state(con, TODAY)
+    assert [e["isin"] for e in s["dividends"]["entries"]] == ["US0378331005"] and not s["warnings"]
+
+
+ACTIONS = ["Market buy", "Market sell", "Dividend (Dividend)", "Dividend adjustment", "Result adjustment", "Interest on cash", "Lending interest", "Deposit",
+           "Withdrawal", "Card debit", "Spending cashback", "Currency conversion", "Stock split open", "Stock split close", "Spin-off", "Merger", "Algo novo", ""]
+BLANKS = [(), ("ISIN",), ("ISIN", "Ticker", "Name"), ("No. of shares",), ("Price / share",), ("Total",), ("Exchange rate",), ("Ticker",), ("Currency (Total)",),
+          ("ISIN", "Ticker", "Name", "No. of shares", "Price / share", "Exchange rate", "Currency (Price / share)"), ("No. of shares", "Price / share", "Total")]
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_incomplete_rows_never_break_the_pages(tmp_path, monkeypatch, action):
+    """Seja o que for que falte numa linha, a carteira e o IRS continuam a abrir."""
+    from conftest import buy, make_csv
+    from invest import db
+    for n, blank in enumerate(BLANKS):
+        monkeypatch.setenv("INVEST_DATA", str(tmp_path / str(n)))
+        odd = buy("2024-06-02 10:00:00+00:00", "0.5", "12", "6", action=action, ccy="USD", fx="1.1", **{"Withholding tax": "0.1", "Currency (Withholding tax)": "USD"})
+        with db.connect() as con:
+            importer.import_file(con, "from_2024-01-01_to_2024-12-31_x.csv",
+                                 make_csv(buy("2024-05-02 10:00:00+00:00", "1", "10", "10"), odd | {k: "" for k in blank}))
+            portfolio.state(con, TODAY)
+            portfolio.irs(portfolio.load(con, TODAY), 2024, TODAY)

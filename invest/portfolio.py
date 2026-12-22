@@ -49,7 +49,7 @@ def instruments(con, txns, docs=(), alias=None) -> dict:
         # sem nome nem indicação do extrato: um título irlandês ou luxemburguês cotado fora dos EUA é quase sempre um ETF
         guess = "ETF" if ETF_RE.search(i["name"]) or (not i["name"] and isin[:2] in ("IE", "LU") and i["ccy"] != "USD") else "Ação"
         i.update(type=s.get("type") or h.get("type") or guess, sector=s.get("sector") or "", country_set=bool(s.get("source_country")),
-                 source_country=s.get("source_country") or h.get("country") or isin[:2], yahoo=s.get("yahoo") or "",
+                 source_country=s.get("source_country") or h.get("country") or ("" if isin.startswith(ledger.NO_ISIN) else isin[:2]), yahoo=s.get("yahoo") or "",
                  yahoo_ok=bool(s.get("yahoo_ok")), target=s.get("target"), ticker=i["ticker"] or isin)
     return out
 
@@ -443,7 +443,7 @@ def _dividends(txns, info, book, today):
         cut = [(today - timedelta(days=365 * k)).isoformat() for k in (0, 1, 2)]
         cur = [v for d, v in dps.items() if cut[1] < d <= cut[0]]
         old = [v for d, v in dps.items() if cut[2] < d <= cut[1]]
-        if cur and len(cur) == len(old) and now > 1e-6:
+        if cur and len(cur) == len(old) and now > 1e-6 and sum(old) > 0:
             growth.append(dict(ticker=info[isin]["ticker"], isin=isin, now=sum(cur), before=sum(old), pct=sum(cur) / sum(old) - 1))
     by_c = defaultdict(lambda: [0.0, 0.0])
     for t in rows:
