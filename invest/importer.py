@@ -8,6 +8,34 @@ from .parsers import t212_csv, t212_pdf
 MAX_BYTES = 30 * 1024 * 1024
 
 
+def _store(sha: str):
+    d = db.data_dir() / "originais"
+    d.mkdir(mode=0o700, exist_ok=True)
+    return d / f"{sha}.pdf"
+
+
+def reread(con) -> int:
+    """Volta a ler os PDF guardados que foram lidos por uma versão anterior do parser."""
+    n = 0
+    for r in con.execute("SELECT id, sha256, filename FROM documents WHERE type='pdf' AND parser<?", (t212_pdf.VERSION,)).fetchall():
+        path = _store(r["sha256"])
+        if path.exists():
+            try:
+                con.execute("SAVEPOINT r")
+                import_file(con, r["filename"], path.read_bytes())
+                n += 1
+            except Exception:                    # fica assinalado como antigo em Documentos
+                con.execute("ROLLBACK TO r")
+    return n
+
+
+def forget(con, doc_id: int) -> None:
+    r = con.execute("SELECT sha256 FROM documents WHERE id=?", (doc_id,)).fetchone()
+    con.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+    if r:
+        _store(r["sha256"]).unlink(missing_ok=True)
+
+
 def import_file(con, filename: str, data: bytes) -> dict:
     if len(data) > MAX_BYTES:
         raise ValueError("Ficheiro demasiado grande (máximo 30 MB).")
@@ -31,6 +59,10 @@ def import_file(con, filename: str, data: bytes) -> dict:
                       "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                       (sha, filename, kind, p["start"], p["end"], p.get("year"), exact, db.dumps(kinds), db.dumps(payload),
                        db.dumps(p["warnings"]), t212_pdf.VERSION))
+    if kind == "pdf":
+        path = _store(sha)
+        path.write_bytes(data)
+        path.chmod(0o600)
     new = db.insert_txns(con, cur.lastrowid, kind, txns)
     return dict(filename=filename, status=status, type=kind, new=new, total=len(txns), start=p["start"], end=p["end"],
                 dividends=len(p.get("dividends", [])), warnings=p["warnings"])

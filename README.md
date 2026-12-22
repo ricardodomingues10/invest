@@ -76,7 +76,8 @@ Isto é um apoio ao preenchimento e não substitui um contabilista certificado.
 
 O servidor só escuta em `127.0.0.1`, valida o cabeçalho `Host`, exige um cabeçalho próprio em todas as escritas e usa uma CSP
 sem scripts externos. Só há ligações à Internet quando carregas em «Atualizar cotações»: Yahoo Finance recebe símbolos,
-o BCE nada recebe. A base de dados não é cifrada: protege o disco (BitLocker) e as cópias de segurança de `data/`.
+o BCE nada recebe. Os PDF importados ficam guardados em `data/originais/`, para serem relidos quando o leitor melhora; remover o
+documento apaga a cópia. Nada disto é cifrado: protege o disco (BitLocker) e as cópias de segurança de `data/`.
 
 ## Desenvolvimento
 

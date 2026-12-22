@@ -113,7 +113,7 @@ def test_activity_reads_everything_and_checks_itself(files):
 def test_self_check_catches_a_lost_line(files, monkeypatch):
     fake_pdf(monkeypatch, {b"x": ACTIVITY.replace("2024-09-01 01:00:00 Juros sobre capital € 0,30\n", "")})
     p = t212_pdf.parse(b"x")
-    assert any("não somam" in w and "interest" in w for w in p["warnings"])
+    assert "Juros: o extrato indica 0,30 € e as linhas somam 0,00 €." in p["warnings"]
 
 
 def test_documents_combine_without_double_counting(con, files):
@@ -170,3 +170,38 @@ def test_recent_purchase_is_not_mistaken_for_a_split():
 def test_reader_understands_both_number_styles():
     assert t212_rows.Reader("€ 1.234,50").num("p 9.876,5432") == D("9876.5432")
     assert t212_rows.Reader("€1,234.50").num("€-6.78") == D("-6.78")
+
+
+def test_unknown_cash_labels_are_settled_by_the_totals(files, monkeypatch):
+    texts = {b"a": ACTIVITY.replace("Juros do empréstimo € 0,10", "Rendimento XPTO € 0,10")}
+    fake_pdf(monkeypatch, texts)
+    p = t212_pdf.parse(b"a")
+    assert p["warnings"] == [] and next(c for c in p["cash"] if "XPTO" in c["action"])["kind"] == "lending"
+    # duas explicações possíveis: não escolhe, e diz os números
+    texts[b"b"] = texts[b"a"].replace("2024-09-01 02:00:00", "2024-09-01 01:30:00 Outro nome € 0,10\n2024-09-01 02:00:00")
+    w = " ".join(t212_pdf.parse(b"b")["warnings"])
+    assert "Empréstimo de ações: o extrato indica 0,10 € e as linhas somam 0,00 €" in w and "«Rendimento XPTO»" in w
+
+
+def test_dividend_adjustment_explains_the_net_total(files, monkeypatch):
+    fake_pdf(monkeypatch, {b"a": ANNUAL.replace("Dividendos líquidos € 2,67", "Dividendos líquidos € 5,67").replace(
+        "Retenção de Imposto € 0,28\n", "Retenção de Imposto € 0,28\nAjuste € 3,00\n")})
+    p = t212_pdf.parse(b"a")
+    assert all(c["ok"] for c in p["self_check"]) and any("ajuste de 3,00 €" in w for w in p["warnings"])
+
+
+def test_irs_warns_when_a_statement_does_not_add_up(con, files, monkeypatch):
+    fake_pdf(monkeypatch, {b"%PDF-a": ACTIVITY.replace("Juros de empréstimo de ações € 0,10", "Juros de empréstimo de ações € 9,10")})
+    importer.import_file(con, "x.pdf", b"%PDF-a")
+    c = portfolio.load(con, TODAY)
+    r = tax.report(2024, c["txns"], c["book"], c["info"], c["settings"], TODAY, portfolio.completeness(c, 2024, TODAY), c["docs"])
+    assert r["alerts"][0] == ("critical", "Os totais de x.pdf não batem certo com as linhas lidas (Empréstimo de ações). Não entregues o IRS sem resolver isto.")
+
+
+def test_stored_statements_are_reread_after_an_upgrade(con, files):
+    importer.import_file(con, "x.pdf", b"%PDF-act")
+    con.execute("UPDATE documents SET parser=1")
+    assert importer.reread(con) == 1 and importer.reread(con) == 0
+    assert not db.documents(con)[0]["stale"]
+    importer.forget(con, db.documents(con)[0]["id"])
+    assert not list((db.data_dir() / "originais").iterdir())

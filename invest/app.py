@@ -75,7 +75,7 @@ async def diagnose(file: UploadFile):
 @app.delete("/api/documents/{doc_id}")
 def delete_document(doc_id: int):
     with db.connect() as con:
-        con.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+        importer.forget(con, doc_id)
     return {"ok": True}
 
 

@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
+from itertools import combinations
 
-from ..util import ZERO, parse_dt, valid_isin
+from ..util import ZERO, eur, parse_dt, valid_isin
 
 SYM = {"€": "EUR", "$": "USD", "£": "GBP", "p": "GBX", "C$": "CAD"}
 NUM = r"[-\u2212]?\d[\d.,]*"
@@ -67,7 +68,7 @@ class Reader:
 
 def cash_kind(label: str, amount: Decimal) -> str:
     n = label.lower()
-    if re.search(r"empr[ée]stimo|lending|leihe", n):
+    if re.search(r"empr[ée]st|lending|\blent\b|leihe|verliehen", n):
         return "lending"
     if re.search(r"juro|interest|zins", n):
         return "interest"
@@ -120,6 +121,8 @@ def read(text: str, norm, country_iso, summary_rx, warnings: list) -> dict | Non
                 for k, (label, amount) in enumerate(PAIR.findall(line)[:len(accounts)]):
                     target = out["summary"] if accounts[k] == "invest" else out["cfd"]["summary"]
                     key = next((key for key, rx in summary_rx if re.search(rx, norm(label))), None)
+                    if re.match(r"(ajuste|adjustment|anpassung)$", norm(label)):       # pertence ao bloco anterior
+                        key = "dividends_adjust" if "wht" in target else "result_adjust"
                     if key and key not in target:
                         target[key] = n(amount)
             continue
@@ -180,17 +183,62 @@ def read(text: str, norm, country_iso, summary_rx, warnings: list) -> dict | Non
     if missed:
         warnings.append(f"{missed} linha(s) com título e data não foram entendidas.")
     # «Resultado aberto» também existe na conta CFD, mas os dois resumos já vêm separados
+    if out["summary"].get("dividends_adjust"):
+        warnings.append(f"O extrato tem um ajuste de {eur(out['summary']['dividends_adjust'])} a dividendos, sem dizer a que título ou país pertence. "
+                        "Não está incluído nos valores do IRS.")
     out["kind"] = "activity" if out["orders"] or re.search(r"extrato de atividade|activity statement|aktivit", norm(text[:3000])) else "annual"
     seen: Counter = Counter()
     for t in out["orders"] + out["cash"] + out["cfd"]["cash"]:
         key = "|".join([t["kind"], t["ts"], t["isin"], t["action"], str(t["qty"]), str(t["total"]), t["ext_id"], t["notes"]])
         seen[key] += 1
         t["uid"] = hashlib.sha256(f"pdf3|{key}|{seen[key]}".encode()).hexdigest()[:32]
+    settle_cash(out, warnings)
     out["self_check"] = self_check(out)
-    bad = [c["key"] for c in out["self_check"] if not c["ok"]]
-    if bad:
-        warnings.append("As linhas lidas não somam o total que o próprio extrato indica: " + ", ".join(bad) + ".")
+    bad = [c for c in out["self_check"] if not c["ok"]]
+    for c in bad:
+        warnings.append(f"{NAMES.get(c['key'], c['key'])}: o extrato indica {eur(c['pdf'])} e as linhas somam {eur(c['calc'])}.")
+    if any(c["key"] in ("lending", "interest", "moved") for c in bad):
+        groups = defaultdict(lambda: [0, ZERO])
+        for t in out["cash"]:
+            g = groups[(t["action"], t["kind"])]
+            g[0] += 1
+            g[1] += t["total"]
+        warnings.append("Movimentos de dinheiro lidos: " + "; ".join(f"«{k[0]}» ({KINDS.get(k[1], k[1])}) {n}x, {eur(v)}" for k, (n, v) in groups.items()) + ".")
     return out
+
+
+NAMES = dict(result="Ganho realizado", fx_fee="Taxas FX", dividends_net="Dividendos líquidos", dividends_gross="Dividendos brutos", wht="Imposto retido",
+             interest="Juros", lending="Empréstimo de ações", moved="Depósitos menos levantamentos", cfd_result="Resultado dos CFD")
+KINDS = dict(interest="juros", lending="empréstimo", deposit="depósito", withdrawal="levantamento", fee="taxa", card="cartão", cashback="cashback",
+             bonus="outros")
+
+
+def settle_cash(o: dict, warnings: list) -> None:
+    """Classifica as descrições desconhecidas pelos totais do extrato.
+
+    A Trading 212 vai mudando o texto dos movimentos. Se um conjunto de descrições por classificar
+    somar exatamente o que falta aos juros, ao empréstimo ou a «Outros», é isso que elas são. Só
+    aceita uma solução única; se houver mais do que uma, não mexe.
+    """
+    s, cash = o["summary"], o["cash"]
+    if not cash or not {"deposits", "withdrawals"} <= set(s):
+        return
+    total = lambda *k: sum((t["total"] for t in cash if t["kind"] in k), ZERO)
+    for kind, target in (("lending", s.get("lending")), ("interest", s.get("interest")), ("bonus", s.get("other"))):
+        free = defaultdict(lambda: ZERO)
+        for t in cash:
+            if t["kind"] in ("deposit", "withdrawal"):
+                free[t["action"]] += t["total"]
+        extra = total("deposit", "withdrawal") - (s["deposits"] + s["withdrawals"])
+        missing = (target or ZERO) - (total("fee", "bonus", "cashback", "card") if kind == "bonus" else total(kind))
+        if abs(missing) <= Decimal("0.02") or abs(extra) <= Decimal("0.02"):
+            continue
+        names = sorted(free)[:14]
+        fits = [c for n in (1, 2, 3) for c in combinations(names, n) if abs(sum(free[x] for x in c) - missing) <= Decimal("0.02")]
+        if len(fits) == 1:
+            for t in cash:
+                if t["action"] in fits[0] and t["kind"] in ("deposit", "withdrawal"):
+                    t["kind"] = kind
 
 
 def self_check(o: dict) -> list[dict]:
@@ -212,6 +260,10 @@ def self_check(o: dict) -> list[dict]:
     if o["cfd"]["closed"] and "result" in o["cfd"]["summary"]:
         calc["cfd_result"] = total(o["cfd"]["closed"], "result")
         s = s | dict(cfd_result=o["cfd"]["summary"]["result"])
+    # o total líquido pode incluir ajustes a dividendos já pagos, que não aparecem linha a linha
+    adjust = s.get("dividends_adjust") or ZERO
+    if adjust and "dividends_net" in calc and abs(calc["dividends_net"] + adjust - s["dividends_net"]) < abs(calc["dividends_net"] - s["dividends_net"]):
+        calc["dividends_net"] += adjust
     # cada linha está arredondada ao cêntimo, por isso a tolerância cresce com o número de linhas
     slack = {"dividends_gross": len(o["dividends"]), "wht": len(o["dividends"]), "dividends_net": len(o["dividends"]), "result": len(o["closed"])}
     return [dict(key=k, pdf=s[k], calc=v, ok=abs(abs(s[k]) - abs(v)) <= Decimal("0.05") + Decimal("0.001") * slack.get(k, 0))

@@ -21,8 +21,8 @@ def main():
         from .parsers.t212_pdf import redacted_layout
         print(redacted_layout(Path(a.pdf).read_bytes()))
         return
+    from . import db, importer
     if a.cmd == "importar":
-        from . import db, importer
         bad = 0
         for f in a.files:
             try:
@@ -36,11 +36,14 @@ def main():
                 print(f"{f}: {e}", file=sys.stderr)
         sys.exit(bad)
     if a.cmd == "demo":
-        from . import db
         os.environ["INVEST_DATA"] = str(db.ROOT / "data-demo")
         os.environ["INVEST_DEMO"] = "1"
         from .demo import seed
         seed()
+    with db.connect() as con:
+        n = importer.reread(con)
+    if n:
+        print(f"  {n} extrato(s) lidos de novo com o leitor atualizado.")
     import uvicorn
     print(f"\n  Invest em http://localhost:{a.port}  (Ctrl+C para parar)\n")
     uvicorn.run("invest.app:app", host="127.0.0.1", port=a.port, log_level="warning")

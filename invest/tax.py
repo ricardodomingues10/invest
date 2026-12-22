@@ -8,6 +8,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+from .parsers.t212_rows import NAMES
 from .lots import Book, Disposal, sell
 from .util import CENT, ZERO, add_years, eur
 
@@ -176,6 +177,12 @@ def report(year: int, txns: list[dict], book: Book, info: dict, s: dict, today: 
                     source=T["brackets_source"].get(str(year), "Sem tabela deste ano: foi usada a mais recente"))
 
     alerts = []
+    for d in docs:
+        if d["type"] == "pdf" and not d["stale"] and d["start"] and d["start"][:4] <= str(year) <= d["end"][:4]:
+            bad = [NAMES[c["key"]] for c in d["payload"]["self_check"] if not c["ok"] and c["key"] not in ("moved", "fx_fee")]
+            if bad:
+                alerts.append(("critical", f"Os totais de {d['filename']} não batem certo com as linhas lidas ({', '.join(bad)}). "
+                                           "Não entregues o IRS sem resolver isto."))
     if any(r["missing"] for r in rows):
         alerts.append(("critical", "Há vendas sem a compra correspondente. As linhas a vermelho não podem ser entregues assim: falta-lhes "
                                    "a data e o valor de aquisição."))

@@ -28,7 +28,7 @@ from ..util import ISIN_RE, ZERO, dec, parse_dt, valid_isin
 
 logging.getLogger("pdfminer").setLevel(logging.ERROR)      # avisos inofensivos sobre fontes
 
-VERSION = 3          # sobe quando a leitura muda: os PDF lidos por versões antigas deixam de contar
+VERSION = 4          # sobe quando a leitura muda: os PDF lidos por versões antigas deixam de contar
 
 def norm(s) -> str:
     s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode()
@@ -73,6 +73,7 @@ SUMMARY: list[tuple[str, str]] = [
     ("deposits", r"^(total )?(deposits?|einzahlung|depositos)\b"),
     ("withdrawals", r"^(total )?(withdrawals?|auszahlung|levantamentos)\b"),
     ("fx_fee", r"(fx fee|currency conversion fee|devisengebuhr|fx gebuhr|taxa de conversao|^taxa fx)"),
+    ("other", r"^(outros|others?|sonstige[s]?)$"),
     ("account_value", r"(account value|kontowert|valor da conta|total value|portfolio value)"),
 ]
 # o rodapé enumera todas as empresas do grupo; o que decide é a entidade que diz ser supervisionada
