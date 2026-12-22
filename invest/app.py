@@ -111,7 +111,7 @@ def patch_instrument(isin: str, body: Instrument):
 @app.put("/api/settings")
 def put_settings(body: dict[str, str]):
     rules = dict(broker_country=r"\d{3}", broker_country_after=r"\d{3}", broker_change_date=r"(\d{4}-\d\d-\d\d)?",
-                 etf_sale_code=r"G01|G20|G90", etf_income_code=r"E11|E22", lending_code=r"E21|E22", benchmark=r"[\w.^=-]{0,20}",
+                 etf_sale_code=r"G01|G20|G90", etf_income_code=r"E11|E22", lending_code=r"E21|E22", cfd_overnight=r"sim|nao", benchmark=r"[\w.^=-]{0,20}",
                  taxable_income=r"\d{0,9}(\.\d{1,2})?", dividend_goal=r"\d{1,7}(\.\d+)?", concentration_limit=r"\d{1,2}(\.\d+)?")
     for k, v in body.items():
         if k not in rules or not re.fullmatch(rules[k], v):
@@ -137,11 +137,7 @@ def refresh_prices():
 def _irs(year: int):
     with db.connect() as con:
         c = portfolio.load(con, date.today())
-        full = {g: c["cov"].full_year(g, year, date.today()) for g in ("orders", "dividends", "interest")}
-        for g, k in (("interest", ("interest",)), ("dividends", ("dividend",)), ("orders", ("buy", "sell"))):
-            # um tipo que nunca apareceu não é uma falha, desde que haja um CSV para o ano inteiro
-            full[g] |= c["cov"].full_all(year, date.today()) and not any(t["kind"] in k for t in c["txns"])
-        return tax.report(year, c["txns"], c["book"], c["info"], c["settings"], date.today(), full)
+        return tax.report(year, c["txns"], c["book"], c["info"], c["settings"], date.today(), portfolio.completeness(c, year), c["docs"])
 
 
 @app.get("/api/irs/{year}")
@@ -167,6 +163,12 @@ def irs_csv(year: int):
         for x in rows:
             w.writerow([x["country"], x["code"], *x["sold"].split("-"), n(x["proceeds"]), *(x["bought"] or "--").split("-"), n(x["cost"]),
                         n(x["fees"]), n(x["foreign_tax"]), x["broker"], x["listed"], safe(x["name"] or x["ticker"]), "SIM" if x["missing"] else ""])
+    if r["cfd"]:
+        x = r["cfd"]
+        w.writerow([])
+        w.writerow([f"Anexo J, quadro 9.2B, derivados de {year}"])
+        w.writerow(["País da fonte", "Código", "Rendimento líquido", "Imposto pago no estrangeiro", "País da contraparte"])
+        w.writerow([x["country"], x["code"], n(x["net"]), n(x["foreign_tax"]), x["broker"]])
     return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="irs-{year}-anexo-j.csv"'})
 

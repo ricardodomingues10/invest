@@ -14,8 +14,27 @@ ETF_RE = re.compile(r"\b(ETF|UCITS|iShares|Vanguard|Xtrackers|Amundi|SPDR|Invesc
                     r"L&G|Global X|First Trust|JPM .*(Income|Equity)|Franklin FTSE)\b", re.I)
 
 
-def instruments(con, txns) -> dict:
-    saved = {r["isin"]: dict(r) for r in con.execute("SELECT * FROM instruments")}
+def _hints(docs, alias) -> dict:
+    """País emissor e tipo, tal como a Trading 212 os indica nos extratos."""
+    out = defaultdict(dict)
+    for d in ledger.fresh_pdfs(docs):
+        p = d["payload"]
+        for x in p["dividends"]:
+            h = out[alias.get(x["isin"], x["isin"])]
+            if x["country"] in tax.T["countries"]:
+                h["country"] = x["country"]
+            if x["etf"] is not None:
+                h["type"] = "ETF" if x["etf"] else "Ação"
+        for x in p["positions"] + p["closed"]:
+            if x.get("type"):
+                out[alias.get(x["isin"], x["isin"])]["type"] = "ETF" if x["type"].startswith("et") else "Ação"
+    return out
+
+
+def instruments(con, txns, docs=(), alias=None) -> dict:
+    alias = alias or {}
+    hints = _hints(docs, alias)
+    saved = {alias.get(r["isin"], r["isin"]): dict(r) for r in con.execute("SELECT * FROM instruments")}
     out = {}
     for t in txns:
         if not t["isin"]:
@@ -23,12 +42,14 @@ def instruments(con, txns) -> dict:
         i = out.setdefault(t["isin"], dict(isin=t["isin"], ticker="", name="", ccy=""))
         for k in ("ticker", "name"):
             i[k] = t[k] or i[k]
-        if t["price_ccy"] and t["source"] == "csv" and t["price"]:
+        if t["price_ccy"] and t["price"]:
             i["ccy"] = t["price_ccy"]
     for isin, i in out.items():
-        s = saved.get(isin, {})
-        i.update(type=s.get("type") or ("ETF" if ETF_RE.search(i["name"]) else "Ação"), sector=s.get("sector") or "",
-                 source_country=s.get("source_country") or isin[:2], yahoo=s.get("yahoo") or "",
+        s, h = saved.get(isin, {}), hints.get(isin, {})
+        # sem nome nem indicação do extrato: um título irlandês ou luxemburguês cotado fora dos EUA é quase sempre um ETF
+        guess = "ETF" if ETF_RE.search(i["name"]) or (not i["name"] and isin[:2] in ("IE", "LU") and i["ccy"] != "USD") else "Ação"
+        i.update(type=s.get("type") or h.get("type") or guess, sector=s.get("sector") or "", country_set=bool(s.get("source_country")),
+                 source_country=s.get("source_country") or h.get("country") or isin[:2], yahoo=s.get("yahoo") or "",
                  yahoo_ok=bool(s.get("yahoo_ok")), target=s.get("target"), ticker=i["ticker"] or isin)
     return out
 
@@ -100,16 +121,28 @@ def xirr(flows: list[tuple[date, float]]) -> float | None:
     return (lo + hi) / 2
 
 
+def completeness(c, year: int, today: date | None = None) -> dict:
+    """Um ano está completo se um documento o cobrir de ponta a ponta, ou se o extrato anual o confirmar."""
+    today, cov = today or date.today(), c["cov"]
+    kinds = dict(orders=("buy", "sell"), dividends=("dividend",), interest=("interest",))
+    full = {g: cov.full_year(g, year, today) or (cov.full_all(year, today) and not any(t["kind"] in k for t in c["txns"])) for g, k in kinds.items()}
+    for d, o in zip(c["docs"], _documents(c, today)):
+        if d["type"] == "pdf" and not d["stale"] and d["payload"]["kind"] == "annual" and d["year"] == year and d["payload"]["summary"]:
+            full["dividends"] = full["interest"] = True          # traz todos os rendimentos do ano
+            full["orders"] |= any(x["key"] == "result" and x["ok"] for x in o["check"])
+    return full
+
+
 def add_months(d: date, n: int) -> date:
     y, m = divmod(d.month - 1 + n, 12)
     return date(d.year + y, m + 1, min(d.day, 28))
 
 
 def load(con, today: date) -> dict:
-    txns, docs, cov, fx, warnings = ledger.build(con, today)
-    book = L.process(txns)
-    info = instruments(con, txns)
-    return dict(txns=txns, docs=docs, cov=cov, fx=fx, warnings=warnings + book.warnings, book=book, info=info,
+    txns, docs, cov, fx, warnings, evidence, alias = ledger.build(con, today)
+    book = L.process(txns, evidence)
+    info = instruments(con, txns, docs, alias)
+    return dict(txns=txns, docs=docs, cov=cov, fx=fx, warnings=warnings + book.warnings, alias=alias, book=book, info=info,
                 settings=db.settings(con), pricer=Pricer(con, info, txns, book, fx))
 
 
@@ -188,16 +221,27 @@ def state(con, today: date | None = None) -> dict:
         xirr=xirr(flows) if live_share > .9 else None, twr=twr if live_share > .9 else None,
         live_share=live_share, price_date=min(stale) if stale else None, first=first, positions=len(opened),
         years=sorted({int(t["ts"][:4]) for t in txns}, reverse=True))
+    summary["until"] = c["cov"].all[-1][1].isoformat() if c["cov"].all else None
+    summary["cfd"] = _cfd_total(c["docs"])
     weights = [p["weight"] for p in opened]
     hhi = sum(w * w for w in weights)
     alloc = dict(effective=1 / hhi if hhi else 0, top5=sum(sorted(weights, reverse=True)[:5]),
                  type=_group(opened, "type"), country=_group(opened, "source_country", lambda k: tax.country(k)[1]),
                  ccy=_group(opened, "ccy"), sector=_group(opened, "sector", lambda k: k or "Por classificar"))
     st = dict(today=iso, summary=summary, positions=positions, timeline=timeline, benchmark=bench, dividends=divs,
-              allocation=alloc, costs=costs, decisions=decisions, warnings=c["warnings"], settings=s,
+              allocation=alloc, costs=costs, decisions=decisions, warnings=c["warnings"], notes=book.notes, settings=s,
               yearly=_yearly(txns, book), documents=_documents(c, today), gaps=_gaps(c["cov"], today))
     st["signals"] = _signals(st, book, info, today)
     return st
+
+
+def _cfd_total(docs) -> float | None:
+    """Resultado dos CFD com os juros a um dia. Os extratos anuais evitam somar o de atividade a dobrar."""
+    def total(kind):
+        v = [sum(float(d["payload"]["cfd"]["summary"].get(k) or 0) for k in ("result", "overnight"))
+             for d in ledger.fresh_pdfs(docs) if d["payload"]["kind"] == kind]
+        return sum(v)
+    return total("annual") or total("activity") or None
 
 
 def _next_step(day: date, today: date) -> dict | None:
@@ -297,7 +341,7 @@ def _dividends(txns, info, book, today):
 
     def held(isin, day):
         q = 0.0
-        ev = sorted(events[isin] + [(sd.isoformat(), None, float(r)) for sd, r in book.splits.get(isin, [])], key=lambda e: e[0])
+        ev = sorted([(sd.isoformat(), None, float(r)) for sd, r in book.splits.get(isin, [])] + events[isin], key=lambda e: e[0])
         for e in ev:
             if e[0] > day:
                 break
@@ -422,33 +466,49 @@ def _gaps(cov, today):
 
 
 def _documents(c, today):
-    """Lista de documentos; nos PDF anuais compara os totais com os do livro de movimentos."""
-    out = []
+    """Lista de documentos. Cada PDF é conferido consigo próprio (linhas contra totais) e com os outros."""
+    out, close = [], lambda a, b: abs(abs(a) - abs(b)) <= max(.1, abs(b) * .002)
     for d in c["docs"]:
-        o = {k: d[k] for k in ("id", "filename", "type", "start", "end", "year", "kinds", "warnings", "imported_at", "exact_range")}
-        if d["type"] == "pdf":
+        o = {k: d[k] for k in ("id", "filename", "type", "start", "end", "year", "kinds", "warnings", "imported_at", "exact_range", "stale")}
+        if d["type"] == "pdf" and not d["stale"]:
             p = d["payload"]
-            o.update(found=dict(dividends=len(p["dividends"]), orders=len(p["orders"]), positions=len(p["positions"]),
-                                summary=len(p["summary"])), broker=p["broker_country_name"], positions=p["positions"])
-            if d["start"] and d["end"]:
-                rows = [t for t in c["txns"] if d["start"] <= t["ts"][:10] <= d["end"]]
-                tot = lambda kind, f: float(sum((f(t) for t in rows if t["kind"] == kind and not t["approx"]), ZERO))
-                gross, net = tot("dividend", lambda t: t["total"] + t["wht"]), tot("dividend", lambda t: t["total"])
-                calc = dict(dividends_gross=gross, dividends_net=net, wht=tot("dividend", lambda t: t["wht"]),
-                            interest=tot("interest", lambda t: t["total"]), lending=tot("lending", lambda t: t["total"]),
-                            deposits=tot("deposit", lambda t: t["total"]), withdrawals=tot("withdrawal", lambda t: t["total"]))
+            o.update(kind=p["kind"], broker=p["broker_country_name"], self=[x | dict(pdf=float(x["pdf"]), calc=float(x["calc"])) for x in p["self_check"]],
+                     found=dict(orders=p["orders"], dividends=len(p["dividends"]), positions=len(p["positions"]), closed=len(p["closed"]),
+                                cfd=len(p["cfd"]["closed"])), check=[], held=None)
+            cov = c["cov"]
+            if p["kind"] == "annual" and d["start"] and d["end"] and cov.has("orders", date.fromisoformat(d["end"])):
+                rows = [t for t in c["txns"] if d["start"] <= t["ts"][:10] <= d["end"] and not t["approx"]]
+                tot = lambda f, *kinds: float(sum((f(t) for t in rows if t["kind"] in kinds), ZERO))
+                calc = dict(result=tot(lambda t: t["result"] or ZERO, "sell", "exchange"), dividends_gross=tot(lambda t: t["total"] + t["wht"], "dividend"),
+                            dividends_net=tot(lambda t: t["total"], "dividend"), wht=tot(lambda t: t["wht"], "dividend"),
+                            interest=tot(lambda t: t["total"], "interest"), lending=tot(lambda t: t["total"], "lending"))
                 pdfv = {k: float(v) for k, v in p["summary"].items()}
-                if p["dividends"]:
-                    pdfv.setdefault("dividends_gross", sum(float(x["gross"]) for x in p["dividends"]))
-                    pdfv.setdefault("dividends_net", sum(float(x["net"]) for x in p["dividends"]))
-                    pdfv.setdefault("wht", sum(float(x["wht"]) for x in p["dividends"]))
-                elif "dividends" in pdfv:            # o PDF não diz se é bruto ou líquido
-                    v = pdfv["dividends"]
-                    pdfv.setdefault("dividends_net" if abs(v - net) <= abs(v - gross) else "dividends_gross", v)
-                o["check"] = [dict(key=k, pdf=pdfv[k], calc=v, ok=abs(abs(pdfv[k]) - abs(v)) <= max(.05, abs(v) * .002))
-                              for k, v in calc.items() if k in pdfv]
+                pdfv["interest"] = pdfv.get("interest", 0) + float(p["cfd"]["summary"].get("interest") or 0)
+                if "dividends" in pdfv and "dividends_net" not in pdfv:            # o PDF não diz se é bruto ou líquido
+                    pdfv["dividends_net" if abs(pdfv["dividends"] - calc["dividends_net"]) <= abs(pdfv["dividends"] - calc["dividends_gross"])
+                         else "dividends_gross"] = pdfv["dividends"]
+                o["check"] = [dict(key=k, pdf=pdfv[k], calc=v, ok=close(pdfv[k], v)) for k, v in calc.items() if k in pdfv]
+            if p["positions"] and d["end"] and cov.has("orders", date.fromisoformat(d["end"])):
+                want = defaultdict(lambda: ["", ZERO])
+                for x in p["positions"]:
+                    w = want[c["alias"].get(x["isin"], x["isin"])]
+                    w[0], w[1] = x["name"] or x["ticker"], w[1] + Decimal(x["qty"])
+                held = _held_at(c, d["end"])
+                diff = [dict(name=want[i][0] if i in want else c["info"][i]["ticker"], pdf=float(want[i][1]) if i in want else 0, calc=float(held.get(i, 0)))
+                        for i in sorted(set(want) | set(held)) if not L._near(want[i][1] if i in want else ZERO, held.get(i, ZERO))]
+                o["held"] = dict(total=len(want), diff=diff)
         out.append(o)
     return out
+
+
+def _held_at(c, day: str) -> dict:
+    held, limit = defaultdict(lambda: ZERO), date.fromisoformat(day)
+    events = [(sd.isoformat(), 0, isin, r) for isin, v in c["book"].splits.items() for sd, r in v if sd <= limit]
+    events += [(t["ts"][:10], 1, t["isin"], t["qty"] if t["kind"] == "buy" else -t["qty"]) for t in c["txns"]
+               if t["kind"] in ("buy", "sell") and t["ts"][:10] <= day]
+    for _, k, isin, v in sorted(events, key=lambda e: (e[0], e[1])):
+        held[isin] = held[isin] * v if k == 0 else max(held[isin] + v, ZERO)
+    return {i: q for i, q in held.items() if q > L.EPS * 4}
 
 
 def _signals(st, book, info, today):
@@ -458,7 +518,7 @@ def _signals(st, book, info, today):
     for w in st["warnings"]:
         add("critical", "Dados em falta", w)
     for g in st["gaps"]:
-        add("warning", "Período sem CSV", f"De {pt_date(g['start'])} a {pt_date(g['end'])} não há movimentos importados.")
+        add("warning", "Período em falta", f"De {pt_date(g['start'])} a {pt_date(g['end'])} não há movimentos importados.")
     if st["summary"]["positions"] and st["summary"]["live_share"] < .999:
         miss = [p["ticker"] for p in st["positions"] if p["open"] and not p["live"]]
         add("warning", "Títulos sem cotação", f"{', '.join(miss[:8])}{' e outros' if len(miss) > 8 else ''}: "

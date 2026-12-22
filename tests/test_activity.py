@@ -1,0 +1,172 @@
+"""Extratos de atividade e anual de 2024: formato português com vírgula decimal. Tudo fictício."""
+from datetime import date
+from decimal import Decimal as D
+
+import pytest
+
+from invest import db, importer, lots, portfolio, tax
+from invest.parsers import t212_pdf, t212_rows
+
+TODAY = date(2025, 6, 1)
+HEAD = "ID DE CLIENTE: NOME DO CLIENTE\n999 Pessoa Fictícia\n"
+FOOT = "A Trading 212 Markets Ltd. é regulada pela Cyprus Securities and Exchange Commission.\n"
+
+ACTIVITY = HEAD + """Extrato de atividade
+Gerado por Trading 212 Markets Ltd. em 5 de janeiro de 2025, abrangendo o período de 31.12.2023 22:00 (UTC) a 31.12.2024 21:59 (UTC).
+Visão geral
+Trading 212 Invest Trading 212 CFD
+ID da conta: 111 ID da conta: 222
+Depósitos € 1.500,00 Depósitos € 200,00
+Levantamentos -€ 200,00 Levantamentos -€ 100,00
+Retorno realizado € 21,30 Resultado fechado -€ 50,00
+Dividendos e distribuições € 2,67 Juros a um dia -€ 5,00
+Juros sobre capital € 0,30 Juros sobre capital € 0,20
+Juros de empréstimo de ações € 0,10 Resultado aberto € 0,00
+Taxa FX -€ 0,80 Taxa FX -€ 1,00
+Conta Invest - transações executadas
+PRAZO DE EXECUÇÃO INSTRUMENTO ISIN ID DE ORDEM DIREÇÃO QUANTIDADE EXECUÇÃO VALOR TIPO DE ORDEM EXECUÇÃO SESSÃO TAXA FX TAXA FX GOVERNAMENTAIS VOLTAR VALOR
+2024-01-10 15:00:00 SPLT US000000NV16 1 Comprar 0,2 $ 500 $ 100 Mercado OTC Horário normal 1,1 € 0,14 - - € 91,05
+2024-01-10 15:00:01 EXCH US000000EX15 2 Comprar 1,535 $ 90 $ 138,15 Mercado OTC Horário normal 1,1 € 0,19 - - € 125,78
+2024-01-11 08:00:00 CLEN IE000000CL13 3 Comprar 12,5 p 700 p 8.750 Mercado OTC Horário normal 87,5 € 0,15 - - € 100,15
+2024-04-22 13:00:00 EXCH US000000EX15 4 Vender 1,535 $ 0 $ 0 Mercado OTC Horário normal 1 - - -€ 125,59 € 0
+2024-07-23 13:30:00 EXCH US000000EX15 5 Vender 1,535 $ 100 $ 153,5 Mercado OTC Pré-mercado 1,1 € 0,21 - € 139,55 € 139,34
+2024-08-21 13:30:00 SPLT US000000NV16 6 Vender 0,5 $ 116,8 $ 58,4 Mercado OTC Horário normal 1,1 € 0,08 € 0,03 € 7,34 € 52,99
+Conta Invest - transações e dividendos
+HORA TIPO MONTANTE
+2024-01-05 10:00:00 Depósito bancário € 1.500,00
+2024-08-08 10:00:00 Transferência entre contas -€ 200,00
+2024-09-01 01:00:00 Juros sobre capital € 0,30
+2024-09-01 02:00:00 Juros do empréstimo € 0,10
+Dividendos
+SPLT US000000NV16 Estados Unidos 2 19.06.2024 15:20 $ 1 $ 2 15% $ 0,3 0,93 € 1,58
+CLEN IE000000CL13 Irlanda 12,5 21.11.2024 11:20 p 7,27 p 90,875 0% p 0 0,012 € 1,09
+Conta CFD - transações, dividendos e taxa de retenção
+2024-09-02 01:00:00 Juros sobre capital € 0,20
+2024-09-02 02:00:00 Transferência entre contas € 200,00
+Conta Invest - resumo das posições em aberto
+""" + FOOT
+
+ANNUAL = HEAD + """Extrato Anual - 2024
+Visão geral
+Trading 212 Invest
+Resultado fechado € 21,30
+Dividendos líquidos € 2,67
+Dividendos brutos € 2,95
+Retenção de Imposto € 0,28
+Juros sobre capital € 0,30
+Trading 212 CFD
+Resultado fechado -€ 50,00
+Juros sobre capital € 0,20
+Juros a um dia -€ 5,00
+Conta Invest – outras transações
+Split Corp US000000NV16 Ação 1,5 $ 50 $ 130 € 33,33
+iShares Exemplo (Dist) IE000000CL13 ETF 12,5 p 700 p 600 -€ 14,14
+Conta Invest - transações de venda
+22.04.2024 16:00 EXCH US000000EX15 Ação 1,535 $ 90 $ 0 - € 0 -€ 125,59
+23.07.2024 16:30 EXCH US000000EX15 Ação 1,535 $ 0 $ 100 0,909 € 90,9 € 139,55
+21.08.2024 16:30 SPLT US000000NV16 Ação 0,5 $ 50 $ 116,8 0,909 € 106,2 € 7,34
+Conta Invest - posições fechadas
+Dividendos por País
+PAÍS EMISSOR MONTANTE BRUTO TAXA DE WHT WHT VALOR LÍQUIDO
+Estados Unidos € 1,86 15% € 0,28 € 1,58
+Dividendos por instrumento
+Split Corp US000000NV16 US 2 19.06.2024 18:20 $ 1 $ 2 0,93 € 1,86 15% € 0,28 € 1,58
+Conta Invest - Visão geral de distribuição
+Distribuição por país
+Irlanda € 1,09 - - € 1,09
+Distribuição por instrumento
+iShares Exemplo (Dist) IE000000CL13 IE 12,5 21.11.2024 13:20 p 7,27 p 90,88 0,012 € 1,09 - - € 1,09
+Conta CFD - posições fechadas
+20.05.2024 09:00 BTC 0,01 Comprar $ 50.000 $ 52.200 € 20
+21.05.2024 09:00 BTC 0,02 Vender $ 50.000 $ 53.850 -€ 70
+""" + FOOT
+
+
+def fake_pdf(monkeypatch, texts):
+    """O leitor recebe o texto; aqui interessa a gramática, não o PDF."""
+    class Page:
+        def __init__(self, t): self.t = t
+        def extract_text(self): return self.t
+
+    class Pdf:
+        def __init__(self, t): self.pages = [Page(t)]
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    monkeypatch.setattr(t212_pdf.pdfplumber, "open", lambda b: Pdf(texts[b.getvalue()]))
+
+
+@pytest.fixture
+def files(monkeypatch):
+    fake_pdf(monkeypatch, {b"%PDF-act": ACTIVITY, b"%PDF-ann": ANNUAL})
+
+
+def test_activity_reads_everything_and_checks_itself(files):
+    p = t212_pdf.parse(b"%PDF-act")
+    assert (p["kind"], p["start"], p["end"], p["broker_country"], p["warnings"]) == ("activity", "2024-01-01", "2024-12-31", "196", [])
+    assert all(c["ok"] for c in p["self_check"]) and {c["key"] for c in p["self_check"]} == {"result", "fx_fee", "dividends_net", "interest", "lending", "moved"}
+    o = p["orders"][1]
+    assert (o["qty"], o["total"], o["fees"], o["price_ccy"]) == (D("1.535"), D("125.78"), D("0.19"), "USD")      # 1,535 não é mil e tal
+    assert p["orders"][2]["price_ccy"] == "GBX" and p["orders"][5]["fees"] == D("0.11")
+    assert [c["kind"] for c in p["cash"]] == ["deposit", "withdrawal", "interest", "lending"] and p["cfd"]["summary"]["result"] == D("-50.00")
+
+
+def test_self_check_catches_a_lost_line(files, monkeypatch):
+    fake_pdf(monkeypatch, {b"x": ACTIVITY.replace("2024-09-01 01:00:00 Juros sobre capital € 0,30\n", "")})
+    p = t212_pdf.parse(b"x")
+    assert any("não somam" in w and "interest" in w for w in p["warnings"])
+
+
+def test_documents_combine_without_double_counting(con, files):
+    for f in (b"%PDF-ann", b"%PDF-act"):
+        assert importer.import_file(con, "x.pdf", f)["warnings"] == []
+    s = portfolio.state(con, TODAY)
+    pos = {p["ticker"]: p for p in s["positions"]}
+    assert pos["SPLT"]["qty"] == pytest.approx(1.5) and pos["EXCH"]["qty"] == 0          # desdobramento 10:1 deduzido
+    assert (pos["SPLT"]["name"], pos["CLEN"]["type"]) == ("Split Corp", "ETF")
+    assert s["summary"]["dividends"] == pytest.approx(2.67, abs=.01) and s["summary"]["interest"] == pytest.approx(.6)
+    annual = next(d for d in s["documents"] if d["kind"] == "annual")
+    assert annual["held"]["diff"] == [] and all(c["ok"] for c in annual["check"])
+    assert len(s["notes"]) == 2 and not s["warnings"]
+
+
+def test_irs_keeps_original_purchase_and_nets_cfd(con, files):
+    for f in (b"%PDF-ann", b"%PDF-act"):
+        importer.import_file(con, "x.pdf", f)
+    c = portfolio.load(con, TODAY)
+    r = tax.report(2024, c["txns"], c["book"], c["info"], c["settings"], TODAY, portfolio.completeness(c, 2024, TODAY), c["docs"])
+    k, n = r["j92"]
+    assert (k["ticker"], k["bought"], k["proceeds"], k["cost"], k["fees"]) == ("EXCH", "2024-01-10", D("139.55"), D("125.59"), D("0.40"))
+    assert (n["ticker"], n["bought"], n["cost"]) == ("SPLT", "2024-01-10", D("22.73"))   # 0,5 de 2 ações
+    assert (r["cfd"]["code"], r["cfd"]["net"], r["cfd"]["country"]) == ("G30", D("-50.00"), "196")
+    assert r["estimate"]["balance"] == k["gain"] + n["gain"] - 50 and r["estimate"]["tax_gains"] == 0
+    assert [(x["code"], x["country"], x["gross"]) for x in r["j8a"]] == [("E11", "840", D("1.86")), ("E11", "372", D("1.09")), ("E21", "196", D("0.60"))]
+    assert not any("confirmar que tens" in t for _, t in r["alerts"])
+
+
+def test_activity_alone_asks_for_cfd_statement(con, files):
+    importer.import_file(con, "x.pdf", b"%PDF-act")
+    c = portfolio.load(con, TODAY)
+    r = tax.report(2024, c["txns"], c["book"], c["info"], c["settings"], TODAY, portfolio.completeness(c, 2024, TODAY), c["docs"])
+    assert r["cfd"] is None and any("extrato anual de 2024" in t for _, t in r["alerts"])
+
+
+def ev(*rows):
+    return [(d, "event", D(q)) for d, q in rows]
+
+
+def test_split_inference_needs_an_exact_fit():
+    events = ev(("2024-01-01", "0.4"), ("2024-02-01", "0.6"), ("2024-05-01", "0.3"))
+    split, clash = lots.infer_splits(events, [("2024-06-01", "snapshot", {D("0.8")})])       # 1 por 2 antes da última compra
+    assert clash is None and split[0][1] == D("0.5") and "2024-02-01" < split[0][0] <= "2024-05-01"
+    split, clash = lots.infer_splits(events, [("2024-06-01", "snapshot", {D("0.777")})])     # não encaixa: não inventa
+    assert split == [] and clash == ("2024-06-01", "snapshot")
+
+
+def test_recent_purchase_is_not_mistaken_for_a_split():
+    # o dividendo foi atribuído antes da segunda compra: 1 ação elegível, 2 em carteira
+    assert lots.infer_splits(ev(("2024-01-01", "1"), ("2024-05-20", "1")), [("2024-06-01", "dividend", {D(1)})]) == ([], None)
+
+
+def test_reader_understands_both_number_styles():
+    assert t212_rows.Reader("€ 1.234,50").num("p 9.876,5432") == D("9876.5432")
+    assert t212_rows.Reader("€1,234.50").num("€-6.78") == D("-6.78")

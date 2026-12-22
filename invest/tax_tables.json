@@ -15,6 +15,7 @@
     "2026": "Decreto-Lei n.º 212/2026, de 4 de novembro"
   },
   "treaty_default": 0.15,
+  "no_treaty": ["TW", "GG", "JE", "IM", "BM", "KY", "KZ", "VG", "LR", "MH", "AN", "CW", "PR"],
   "treaty": {"NL": 0.10, "DK": 0.10, "SE": 0.10, "JP": 0.10},
   "countries": {
     "US": ["840","Estados Unidos"], "IE": ["372","Irlanda"], "LU": ["442","Luxemburgo"], "DE": ["276","Alemanha"],
@@ -28,6 +29,6 @@
     "GR": ["300","Grécia"], "CY": ["196","Chipre"], "BG": ["100","Bulgária"], "KY": ["136","Ilhas Caimão"],
     "BM": ["060","Bermudas"], "JE": ["832","Jersey"], "GG": ["831","Guernsey"], "IM": ["833","Ilha de Man"],
     "PR": ["630","Porto Rico"], "CW": ["531","Curaçau"], "PA": ["591","Panamá"], "LR": ["430","Libéria"],
-    "MH": ["584","Ilhas Marshall"], "VG": ["092","Ilhas Virgens Britânicas"], "UY": ["858","Uruguai"], "AR": ["032","Argentina"]
+    "MH": ["584","Ilhas Marshall"], "VG": ["092","Ilhas Virgens Britânicas"], "UY": ["858","Uruguai"], "AR": ["032","Argentina"], "KZ": ["398","Cazaquistão"], "AN": ["531","Curaçau"]
   }
 }

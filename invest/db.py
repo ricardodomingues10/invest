@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 
+from .parsers.t212_pdf import VERSION as PDF_VERSION
+
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents(
@@ -47,6 +49,8 @@ def connect():
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
+    if "parser" not in {r["name"] for r in con.execute("PRAGMA table_info(documents)")}:
+        con.execute("ALTER TABLE documents ADD COLUMN parser INTEGER DEFAULT 1")
     try:
         yield con
         con.commit()
@@ -90,6 +94,7 @@ def documents(con) -> list[dict]:
         d = dict(r)
         for k in ("kinds", "payload", "warnings"):
             d[k] = json.loads(d[k] or "null")
+        d["stale"] = d["type"] == "pdf" and d["parser"] < PDF_VERSION
         out.append(d)
     return out
 
@@ -97,7 +102,7 @@ def documents(con) -> list[dict]:
 DEFAULTS = dict(
     broker_country="196", broker_country_after="276", broker_change_date="",
     etf_sale_code="G20", etf_income_code="E11", lending_code="E21", benchmark="VWCE.DE",
-    taxable_income="", dividend_goal="100", concentration_limit="10",
+    taxable_income="", cfd_overnight="nao", dividend_goal="100", concentration_limit="10",
 )
 
 

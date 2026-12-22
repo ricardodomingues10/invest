@@ -22,20 +22,19 @@ Abre <http://localhost:8212> no Windows.
 
 ## Que ficheiros importar
 
-1. **CSV do histórico, um por ano**, desde a primeira compra: Menu, Histórico, exportar, com todos os tipos de dados.
-   Cada exportação cobre no máximo 12 meses. É a fonte principal: traz data, preço, câmbio e comissão de cada movimento.
-2. **Extrato anual em PDF**: Menu, Documentos, Extratos de conta, Anuais. Serve para conferir totais e completar
-   dividendos em falta. Não substitui o CSV, porque é um resumo sem as datas de compra que o IRS pede.
+1. **Extrato de atividade (PDF)**, desde a abertura da conta: traz todas as compras e vendas com data, preço, câmbio e
+   comissão, os dividendos, os juros e os depósitos. Aceita períodos de vários anos num só ficheiro.
+2. **Extrato anual (PDF)**, um por ano: serve para conferir os totais e traz o resultado dos CFD.
+3. **CSV do histórico**, em alternativa ao extrato de atividade. Cada exportação cobre no máximo 12 meses.
 
-Podes também importar pela consola: `./scripts/run.sh importar ficheiro1.csv extrato.pdf`.
+Os documentos podem sobrepor-se: em cada dia vale o CSV, depois o extrato de atividade, depois o anual.
+Pela consola: `./scripts/run.sh importar extrato.pdf historico.csv`.
 
-### Se um PDF não for bem lido
-
-O parser de PDF foi testado com documentos sintéticos (PT/EN/DE, com e sem linhas), não com um extrato anual real.
-Gera a estrutura anonimizada, revê-a e usa-a para pedir o ajuste:
+Cada PDF é verificado ao ser lido: a soma das linhas tem de dar os totais que o próprio extrato indica. Se não der, a página
+Documentos avisa. Nesse caso, gera a estrutura anonimizada, revê-a e usa-a para pedir o ajuste:
 
 ```bash
-./scripts/run.sh diagnostico extrato-2025.pdf > diagnostico.txt
+./scripts/run.sh diagnostico extrato.pdf > diagnostico.txt
 ```
 
 ## O que faz
@@ -47,7 +46,7 @@ Gera a estrutura anonimizada, revê-a e usa-a para pedir o ajuste:
 | Dividendos | mapa mensal, projeção a 12 meses, crescimento por ação, retenções por país |
 | Análise | repartição, concentração, «e se fosse só o índice?», escada fiscal dos lotes, balanço das vendas, custos |
 | Planear | distribuição do próximo reforço, objetivo de dividendos, simulador fiscal de venda |
-| IRS | Anexo J (8A e 9.2A) pronto a copiar, imposto estimado, comparação com englobamento, lista de verificação |
+| IRS | Anexo J (8A, 9.2A e 9.2B) pronto a copiar, imposto estimado, comparação com englobamento, lista de verificação |
 | Documentos | importação, conferência PDF/CSV, períodos em falta, cotações |
 
 ## Regras de cálculo
@@ -57,7 +56,9 @@ Gera a estrutura anonimizada, revê-a e usa-a para pedir o ajuste:
   em vendas desde 29/06/2024.
 - **Crédito de imposto**: o menor entre o retido, a taxa do tratado e 28%.
 - **Câmbio**: o que a Trading 212 aplicou a cada movimento. Nas cotações, a taxa de referência do BCE.
-- **CSV e PDF**: o CSV manda; o PDF só completa o que nenhum CSV cobre.
+- **Desdobramentos e trocas de títulos**: os PDF não os listam. São deduzidos das quantidades que os extratos indicam e
+  ficam escritos em Documentos, para os confirmares.
+- **CFD**: resultado líquido do ano no quadro 9.2B (G30), somado ao saldo das ações na estimativa (art. 72.º, n.º 1, al. c).
 - **XIRR** é o retorno anual do teu dinheiro, com as datas das compras; **TWR** é o da carteira, sem o efeito dos reforços.
 
 ## A confirmar por ti antes de entregar o IRS
