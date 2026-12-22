@@ -1,0 +1,33 @@
+{
+  "_nota": "Valores fiscais editáveis. Confirma todos os anos no Portal das Finanças antes de entregar.",
+  "special_rate": 0.28,
+  "exclusion_from": "2024-06-29",
+  "brackets": {
+    "2023": [[7479,0.145],[11284,0.21],[15992,0.265],[20700,0.285],[26355,0.35],[38632,0.37],[50483,0.435],[78834,0.45],[null,0.48]],
+    "2024": [[7703,0.13],[11623,0.165],[16472,0.22],[21321,0.25],[27146,0.32],[39791,0.355],[43000,0.435],[80000,0.45],[null,0.48]],
+    "2025": [[8059,0.125],[12160,0.16],[17233,0.215],[22306,0.244],[28400,0.314],[41629,0.349],[44987,0.431],[83696,0.446],[null,0.48]],
+    "2026": [[8342,0.122],[12587,0.152],[17838,0.207],[23089,0.236],[29397,0.306],[43090,0.346],[46566,0.431],[86634,0.446],[null,0.48]]
+  },
+  "brackets_source": {
+    "2023": "Tabela introduzida sem confirmação na fonte oficial: verifica o artigo 68.º do CIRS",
+    "2024": "Tabela introduzida sem confirmação na fonte oficial: verifica o artigo 68.º do CIRS",
+    "2025": "Lei n.º 55-A/2025",
+    "2026": "Decreto-Lei n.º 212/2026, de 4 de novembro"
+  },
+  "treaty_default": 0.15,
+  "treaty": {"NL": 0.10, "DK": 0.10, "SE": 0.10, "JP": 0.10},
+  "countries": {
+    "US": ["840","Estados Unidos"], "IE": ["372","Irlanda"], "LU": ["442","Luxemburgo"], "DE": ["276","Alemanha"],
+    "FR": ["250","França"], "NL": ["528","Países Baixos"], "ES": ["724","Espanha"], "IT": ["380","Itália"],
+    "GB": ["826","Reino Unido"], "CH": ["756","Suíça"], "CA": ["124","Canadá"], "PT": ["620","Portugal"],
+    "BE": ["056","Bélgica"], "AT": ["040","Áustria"], "DK": ["208","Dinamarca"], "SE": ["752","Suécia"],
+    "NO": ["578","Noruega"], "FI": ["246","Finlândia"], "JP": ["392","Japão"], "CN": ["156","China"],
+    "HK": ["344","Hong Kong"], "TW": ["158","Taiwan"], "KR": ["410","Coreia do Sul"], "AU": ["036","Austrália"],
+    "BR": ["076","Brasil"], "IL": ["376","Israel"], "SG": ["702","Singapura"], "IN": ["356","Índia"],
+    "ZA": ["710","África do Sul"], "MX": ["484","México"], "PL": ["616","Polónia"], "CZ": ["203","Chéquia"],
+    "GR": ["300","Grécia"], "CY": ["196","Chipre"], "BG": ["100","Bulgária"], "KY": ["136","Ilhas Caimão"],
+    "BM": ["060","Bermudas"], "JE": ["832","Jersey"], "GG": ["831","Guernsey"], "IM": ["833","Ilha de Man"],
+    "PR": ["630","Porto Rico"], "CW": ["531","Curaçau"], "PA": ["591","Panamá"], "LR": ["430","Libéria"],
+    "MH": ["584","Ilhas Marshall"], "VG": ["092","Ilhas Virgens Britânicas"], "UY": ["858","Uruguai"], "AR": ["032","Argentina"]
+  }
+}

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Impede que dados financeiros entrem num commit, mesmo com «git add -f».
+bad="$(git diff --cached --name-only --diff-filter=ACMR | grep -iE '(^|/)data(-demo)?/|\.(csv|pdf|xlsx?|db)(-[a-z]+)?$|(^|/)\.env' || true)"
+if [ -n "$bad" ]; then
+  echo "Commit recusado: estes ficheiros podem ter dados pessoais:"; echo "$bad"; exit 1
+fi

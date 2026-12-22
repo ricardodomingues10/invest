@@ -1,0 +1,15 @@
+# DADOS PESSOAIS: nunca vão para o repositório
+/data/
+/data-demo/
+*.db
+*.db-*
+*.csv
+*.pdf
+*.xlsx
+.env
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invest</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Saltar para o conteúdo</a>
+<header class="side">
+  <a class="brand" href="#painel"><img src="icon.svg" alt="" width="26" height="26">Invest</a>
+  <nav aria-label="Secções">
+    <a href="#painel">Painel</a><a href="#carteira">Carteira</a><a href="#dividendos">Dividendos</a>
+    <a href="#analise">Análise</a><a href="#planear">Planear</a><a href="#irs">IRS</a><a href="#documentos">Documentos</a>
+  </nav>
+  <div class="tools">
+    <button id="privacy" type="button" aria-pressed="false">Ocultar valores</button>
+    <button id="theme" type="button">Mudar tema</button>
+  </div>
+</header>
+<main id="main" tabindex="-1"><p class="loading">A ler a tua carteira…</p></main>
+<dialog id="dialog"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="vendor/echarts.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
