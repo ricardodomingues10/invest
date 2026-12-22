@@ -9,7 +9,7 @@ o que tens, como cresce, quanto rende e o que tens de declarar no IRS.
 
 ## Instalar no WSL
 
-Precisas de Python 3.11 ou mais recente.
+Precisas de Python 3.10 ou mais recente.
 
 ```bash
 git clone https://github.com/ricardodomingues10/invest.git && cd invest
