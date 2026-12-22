@@ -151,20 +151,31 @@ def reconcile(txns: list[dict], evidence: dict, book: "Book") -> dict[str, list]
         if t["kind"] in ("buy", "sell", "split_open", "split_close"):
             by.setdefault(t["isin"], []).append(t)
     for isin, rows in by.items():
-        if any(t["kind"].startswith("split") for t in rows):
-            continue                                # o CSV já os traz explícitos
+        known, wait = [], None                      # desdobramentos que o CSV traz explícitos
+        for t in rows:
+            if t["kind"].startswith("split"):
+                if wait and wait["kind"] != t["kind"]:
+                    op, cl = (t, wait) if t["kind"] == "split_open" else (wait, t)
+                    if cl["qty"]:
+                        known.append((t["ts"][:10], abs(op["qty"]) / abs(cl["qty"])))
+                    wait = None
+                else:
+                    wait = t
+        rows = [t for t in rows if not t["kind"].startswith("split")]
+        if not rows:
+            continue
         ev = [(d, k, q) for d, k, q in evidence.get(isin, [])]
         events = lambda skip=(): [(t["ts"][:10], "event", t["qty"] if t["kind"] == "buy" else -t["qty"]) for t in rows if id(t) not in skip]
-        if not _first_clash(events(), ev, []):
+        if not _first_clash(events(), ev, known):
             continue
         zero = [t for t in rows if t["kind"] == "sell" and not t["total"] and not t["price"]]
-        if zero and not infer_splits(events({id(t) for t in zero}), ev)[1]:
+        if zero and not infer_splits(events({id(t) for t in zero}), ev, known)[1]:
             for t in zero:
                 t["kind"] = "exchange"
                 book.notes.append(f"{t['ticker']}: a venda a 0 € de {pt_date(t['ts'])} foi uma troca de títulos. "
                                   "Os lotes originais continuam, com a data e o custo de compra.")
             rows = [t for t in rows if t["kind"] != "exchange"]
-        splits, clash = infer_splits(events(), ev)
+        splits, clash = infer_splits(events(), ev, known)
         for day, r in splits:
             ratio = f"{r.normalize():f} por 1" if r >= 1 else f"1 por {(1 / r).quantize(Decimal('0.1')).normalize():f}"
             book.notes.append(f"{rows[0]['ticker']}: desdobramento de {ratio}, até {pt_date(day)}, deduzido das quantidades nos extratos.")

@@ -111,7 +111,7 @@ def derivatives(year: int, docs: list[dict], s: dict) -> tuple[dict | None, bool
     return None, pending
 
 
-def report(year: int, txns: list[dict], book: Book, info: dict, s: dict, today: date, complete: dict, docs=()) -> dict:
+def report(year: int, txns: list[dict], book: Book, info: dict, s: dict, today: date, complete: dict, docs=(), failing=()) -> dict:
     rows = sale_rows([d for d in book.disposals if d.sold.year == year], info, s)
     j92 = [r for r in rows if r["iso"] != "PT"]
     annex_g = [r for r in rows if r["iso"] == "PT"]
@@ -177,12 +177,9 @@ def report(year: int, txns: list[dict], book: Book, info: dict, s: dict, today: 
                     source=T["brackets_source"].get(str(year), "Sem tabela deste ano: foi usada a mais recente"))
 
     alerts = []
-    for d in docs:
-        if d["type"] == "pdf" and not d["stale"] and d["start"] and d["start"][:4] <= str(year) <= d["end"][:4]:
-            bad = [NAMES[c["key"]] for c in d["payload"]["self_check"] if not c["ok"] and c["key"] not in ("moved", "fx_fee")]
-            if bad:
-                alerts.append(("critical", f"Os totais de {d['filename']} não batem certo com as linhas lidas ({', '.join(bad)}). "
-                                           "Não entregues o IRS sem resolver isto."))
+    for name, bad in failing:
+        alerts.append(("critical", f"Os totais de {name} não batem certo com os movimentos ({', '.join(NAMES[k] for k in bad)}). "
+                                   "Não entregues o IRS sem resolver isto."))
     if any(r["missing"] for r in rows):
         alerts.append(("critical", "Há vendas sem a compra correspondente. As linhas a vermelho não podem ser entregues assim: falta-lhes "
                                    "a data e o valor de aquisição."))

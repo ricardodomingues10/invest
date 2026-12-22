@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 ZERO = Decimal(0)
@@ -59,6 +59,11 @@ _DATE_FORMATS = (
 
 def parse_dt(value) -> datetime | None:
     s = re.sub(r"\s+", " ", str(value or "")).strip().replace("T", " ").removesuffix("Z").removesuffix(" UTC")
+    m = re.search(r"([+-])(\d\d):?(\d\d)$", s) if re.match(r"\d{4}-\d\d-\d\d \d\d:", s) else None
+    if m:                                        # «2023-01-31 18:00:00+00:00»: guarda-se sempre em UTC
+        base = parse_dt(s[:m.start()])
+        delta = timedelta(hours=int(m[2]), minutes=int(m[3]))
+        return base and (base - delta if m[1] == "+" else base + delta)
     for fmt in _DATE_FORMATS:
         try:
             return datetime.strptime(s, fmt)

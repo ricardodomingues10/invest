@@ -43,10 +43,10 @@ def test_pence_and_gbp_withholding():
 def test_old_header_and_unknown_action_is_reported():
     data = ("Action,Time,ISIN,Ticker,Name,No. of shares,Price / share,Currency (Price / share),Exchange rate,Total (EUR)\n"
             "Market buy,2021-04-14 07:23:46,DE0002635299,EXSH,x,0.11,18.13,EUR,1,2.00\n"
-            "Spin-off,2021-05-14 07:23:46,DE0002635299,EXSH,x,1,0,EUR,1,0\n").encode()
+            "Merger,2021-05-14 07:23:46,DE0002635299,EXSH,x,1,0,EUR,1,0\n").encode()
     p = t212_csv.parse(data, "from_2021-01-01_to_2021-12-31_x.csv")
     assert p["txns"][0]["total"] == D("2.00") and p["start"] == "2021-01-01" and p["exact_range"]
-    assert any("Spin-off" in w for w in p["warnings"])
+    assert any("Merger" in w for w in p["warnings"])
 
 
 def test_wrong_csv():

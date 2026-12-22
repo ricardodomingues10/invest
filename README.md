@@ -22,12 +22,14 @@ Abre <http://localhost:8212> no Windows.
 
 ## Que ficheiros importar
 
-1. **Extrato de atividade (PDF)**, desde a abertura da conta: traz todas as compras e vendas com data, preço, câmbio e
-   comissão, os dividendos, os juros e os depósitos. Aceita períodos de vários anos num só ficheiro.
-2. **Extrato anual (PDF)**, um por ano: serve para conferir os totais e traz o resultado dos CFD.
-3. **CSV do histórico**, em alternativa ao extrato de atividade. Cada exportação cobre no máximo 12 meses.
+| Fonte | Para que serve |
+|---|---|
+| **CSV do histórico**, um por ano | fonte principal: todos os movimentos da conta Invest, com desdobramentos explícitos |
+| **Extrato de atividade (PDF)** | confirma o CSV linha a linha; imposto retido com mais precisão; juros da conta CFD |
+| **Extrato anual (PDF)**, um por ano | totais oficiais, países para o quadro 8A, resultado dos CFD, posições no fim do ano |
 
-Os documentos podem sobrepor-se: em cada dia vale o CSV, depois o extrato de atividade, depois o anual.
+O ideal é ter as três. Podem sobrepor-se: em cada dia vale o CSV, depois o extrato de atividade, depois o anual, e o que uma
+fonte tem a mais completa a outra. Documentos mostra, ano a ano, o que está confirmado e o que falta.
 Pela consola: `./scripts/run.sh importar extrato.pdf historico.csv`.
 
 Cada PDF é verificado ao ser lido: a soma das linhas tem de dar os totais que o próprio extrato indica. Se não der, a página

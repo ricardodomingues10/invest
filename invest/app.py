@@ -137,7 +137,7 @@ def refresh_prices():
 def _irs(year: int):
     with db.connect() as con:
         c = portfolio.load(con, date.today())
-        return tax.report(year, c["txns"], c["book"], c["info"], c["settings"], date.today(), portfolio.completeness(c, year), c["docs"])
+        return portfolio.irs(c, year)
 
 
 @app.get("/api/irs/{year}")

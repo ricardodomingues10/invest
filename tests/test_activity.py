@@ -8,6 +8,7 @@ from invest import db, importer, lots, portfolio, tax
 from invest.parsers import t212_pdf, t212_rows
 
 TODAY = date(2025, 6, 1)
+NV, EX, CL = "US000000NV16", "US000000EX15", "IE000000CL13"
 HEAD = "ID DE CLIENTE: NOME DO CLIENTE\n999 Pessoa Fictícia\n"
 FOOT = "A Trading 212 Markets Ltd. é regulada pela Cyprus Securities and Exchange Commission.\n"
 
@@ -28,9 +29,9 @@ PRAZO DE EXECUÇÃO INSTRUMENTO ISIN ID DE ORDEM DIREÇÃO QUANTIDADE EXECUÇÃO
 2024-01-10 15:00:00 SPLT US000000NV16 1 Comprar 0,2 $ 500 $ 100 Mercado OTC Horário normal 1,1 € 0,14 - - € 91,05
 2024-01-10 15:00:01 EXCH US000000EX15 2 Comprar 1,535 $ 90 $ 138,15 Mercado OTC Horário normal 1,1 € 0,19 - - € 125,78
 2024-01-11 08:00:00 CLEN IE000000CL13 3 Comprar 12,5 p 700 p 8.750 Mercado OTC Horário normal 87,5 € 0,15 - - € 100,15
-2024-04-22 13:00:00 EXCH US000000EX15 4 Vender 1,535 $ 0 $ 0 Mercado OTC Horário normal 1 - - -€ 125,59 € 0
-2024-07-23 13:30:00 EXCH US000000EX15 5 Vender 1,535 $ 100 $ 153,5 Mercado OTC Pré-mercado 1,1 € 0,21 - € 139,55 € 139,34
-2024-08-21 13:30:00 SPLT US000000NV16 6 Vender 0,5 $ 116,8 $ 58,4 Mercado OTC Horário normal 1,1 € 0,08 € 0,03 € 7,34 € 52,99
+2024-04-24 13:00:00 EXCH US000000EX15 4 Vender 1,535 $ 0 $ 0 Mercado OTC Horário normal 1 - - -€ 125,59 € 0
+2024-07-23 13:35:00 EXCH US000000EX15 5 Vender 1,535 $ 100 $ 153,5 Mercado OTC Pré-mercado 1,1 € 0,21 - € 139,55 € 139,34
+2024-08-14 13:35:00 SPLT US000000NV16 6 Vender 0,5 $ 116,8 $ 58,4 Mercado OTC Horário normal 1,1 € 0,08 € 0,03 € 7,34 € 52,99
 Conta Invest - transações e dividendos
 HORA TIPO MONTANTE
 2024-01-05 10:00:00 Depósito bancário € 1.500,00
@@ -60,11 +61,11 @@ Juros sobre capital € 0,20
 Juros a um dia -€ 5,00
 Conta Invest – outras transações
 Split Corp US000000NV16 Ação 1,5 $ 50 $ 130 € 33,33
-iShares Exemplo (Dist) IE000000CL13 ETF 12,5 p 700 p 600 -€ 14,14
+iShares Exemplo (Dist) IE000000CL13 ETF 12,5 p 700 p 600 -€ 14,90
 Conta Invest - transações de venda
-22.04.2024 16:00 EXCH US000000EX15 Ação 1,535 $ 90 $ 0 - € 0 -€ 125,59
+24.04.2024 16:00 EXCH US000000EX15 Ação 1,535 $ 90 $ 0 - € 0 -€ 125,59
 23.07.2024 16:30 EXCH US000000EX15 Ação 1,535 $ 0 $ 100 0,909 € 90,9 € 139,55
-21.08.2024 16:30 SPLT US000000NV16 Ação 0,5 $ 50 $ 116,8 0,909 € 106,2 € 7,34
+14.08.2024 16:35 SPLT US000000NV16 Ação 0,5 $ 50 $ 116,8 0,909 € 106,2 € 7,34
 Conta Invest - posições fechadas
 Dividendos por País
 PAÍS EMISSOR MONTANTE BRUTO TAXA DE WHT WHT VALOR LÍQUIDO
@@ -194,8 +195,8 @@ def test_irs_warns_when_a_statement_does_not_add_up(con, files, monkeypatch):
     fake_pdf(monkeypatch, {b"%PDF-a": ACTIVITY.replace("Juros de empréstimo de ações € 0,10", "Juros de empréstimo de ações € 9,10")})
     importer.import_file(con, "x.pdf", b"%PDF-a")
     c = portfolio.load(con, TODAY)
-    r = tax.report(2024, c["txns"], c["book"], c["info"], c["settings"], TODAY, portfolio.completeness(c, 2024, TODAY), c["docs"])
-    assert r["alerts"][0] == ("critical", "Os totais de x.pdf não batem certo com as linhas lidas (Empréstimo de ações). Não entregues o IRS sem resolver isto.")
+    r = portfolio.irs(c, 2024, TODAY)
+    assert r["alerts"][0] == ("critical", "Os totais de x.pdf não batem certo com os movimentos (Empréstimo de ações). Não entregues o IRS sem resolver isto.")
 
 
 def test_stored_statements_are_reread_after_an_upgrade(con, files):
@@ -205,3 +206,65 @@ def test_stored_statements_are_reread_after_an_upgrade(con, files):
     assert not db.documents(con)[0]["stale"]
     importer.forget(con, db.documents(con)[0]["id"])
     assert not list((db.data_dir() / "originais").iterdir())
+
+
+def csv_2024(drop=(), **change):
+    """O mesmo ano dos extratos, tal como sai no CSV: hora com fuso, imposto arredondado, desdobramento explícito."""
+    from conftest import buy, make_csv, sell
+    nv, ex, cl = dict(isin=NV, t="SPLT", ccy="USD", fx="1.1"), dict(isin=EX, t="EXCH", ccy="USD", fx="1.1"), dict(isin=CL, t="CLEN", ccy="GBX", fx="87.5")
+    d = lambda ts, isin, t, q, px, ccy, fx, total, wht, act="Dividend (Dividend)": {
+        "Action": act, "Time (UTC)": ts, "ISIN": isin, "Ticker": t, "Name": t, "No. of shares": q, "Price / share": px, "Currency (Price / share)": ccy,
+        "Exchange rate": fx, "Total": total, "Currency (Total)": "EUR", "Withholding tax": wht, "Currency (Withholding tax)": ccy}
+    m = lambda ts, act, total: {"Action": act, "Time (UTC)": ts, "Total": total, "Currency (Total)": "EUR", "ID": ts}
+    z = "+00:00"
+    rows = dict(
+        dep=m("2024-01-05 10:00:00" + z, "Deposit", "1500.00"), out=m("2024-08-08 10:00:00" + z, "Transfer between accounts", "-200.00"),
+        b1=buy("2024-01-10 15:00:03" + z, "0.2", "500", "91.05", fee="0.14", **nv), b2=buy("2024-01-10 15:00:02" + z, "1.535", "90", "125.78", fee="0.19", **ex),
+        b3=buy("2024-01-11 08:00:01" + z, "12.5", "700", "100.15", fee="0.15", **cl),
+        x=sell("2024-04-24 13:00:00" + z, "1.535", "0", "0", Result="-125.59", **ex), s1=sell("2024-07-23 13:35:02" + z, "1.535", "100", "139.34", fee="0.21", Result="139.55", **ex),
+        sc=buy("2024-06-10 08:00:00" + z, "0.2", "", "0", action="Stock split close", **nv), so=buy("2024-06-10 08:00:00" + z, "2", "", "0", action="Stock split open", **nv),
+        s2=sell("2024-08-14 13:35:01" + z, "0.5", "116.8", "52.99", fee="0.11", Result="7.34", **nv),
+        d1=d("2024-06-19 15:20:30" + z, NV, "SPLT", "2", "0.85", "USD", "0.93", "1.58", "0.30"), d2=d("2024-11-21 11:20:10" + z, CL, "CLEN", "12.5", "7.27", "GBX", "0.012", "1.09", "0.00"),
+        i=m("2024-09-01 01:00:00" + z, "Interest on cash", "0.30"), l=m("2024-09-01 02:00:00" + z, "Lending interest", "0.10"))
+    for k, v in change.items():
+        rows[k] = rows[k] | v
+    return make_csv(*[v for k, v in rows.items() if k not in drop])
+
+
+def test_csv_timestamps_with_offset_are_utc():
+    from invest.util import parse_dt
+    assert str(parse_dt("2024-01-10 15:00:03+00:00")) == "2024-01-10 15:00:03"
+    assert str(parse_dt("2024-07-10 01:30:00+02:00")) == "2024-07-09 23:30:00"
+
+
+def test_three_sources_agree_and_complete_each_other(con, files):
+    name = "from_2024-01-01_to_2024-12-31_x.csv"
+    assert importer.import_file(con, name, csv_2024())["warnings"] == []
+    for f in (b"%PDF-act", b"%PDF-ann"):
+        importer.import_file(con, "x.pdf", f)
+    s = portfolio.state(con, TODAY)
+    assert s["cross"] == dict(orders=6, dividends=2, only_csv=[], only_pdf=[], differ=[])
+    y = next(x for x in s["status"] if x["year"] == 2024)
+    assert (y["csv"], y["activity"], y["annual"], y["level"], y["missing"]) == ("sim", "sim", True, "good", []) and y["ok"] == y["checks"] == 5
+    pos = {p["ticker"]: p for p in s["positions"]}
+    assert pos["SPLT"]["qty"] == pytest.approx(1.5) and pos["EXCH"]["qty"] == 0
+    assert not any("desdobramento" in n for n in s["notes"])                 # veio explícito no CSV, não foi preciso deduzir
+    r = portfolio.irs(portfolio.load(con, TODAY), 2024, TODAY)
+    assert [(x["code"], x["country"], x["gross"], x["foreign_tax"]) for x in r["j8a"]] == [
+        ("E11", "840", D("1.86"), D("0.28")), ("E11", "372", D("1.09"), D("0.00")), ("E21", "196", D("0.60"), D("0.00"))]   # 0,20 € são da conta CFD
+    assert not any(l == "critical" for l, _ in r["alerts"])
+
+
+def test_disagreement_between_sources_is_reported(con, files):
+    importer.import_file(con, "from_2024-01-01_to_2024-12-31_x.csv", csv_2024(drop=("b3",), s2={"Total": "50.00"}))
+    importer.import_file(con, "x.pdf", b"%PDF-act")
+    s = portfolio.state(con, TODAY)
+    assert [x["ticker"] for x in s["cross"]["only_pdf"]] == ["CLEN"] and [(x["total"], x["other"]) for x in s["cross"]["differ"]] == [(50.0, 52.99)]
+    assert any("não estão no CSV" in w for w in s["warnings"])
+
+
+def test_sale_without_purchase_is_not_reported_as_confirmed(con):
+    from conftest import make_csv, sell
+    importer.import_file(con, "from_2024-01-01_to_2024-12-31_x.csv", make_csv(sell("2024-05-02 10:00:00+00:00", "1", "10", "10")))
+    y = next(x for x in portfolio.state(con, TODAY)["status"] if x["year"] == 2024)
+    assert y["level"] == "critical" and any("custo de compra" in m for m in y["missing"])

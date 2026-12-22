@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from . import db
@@ -133,8 +133,69 @@ def _iso(alias, x) -> str:
     return alias.get(x["isin"], x["isin"])
 
 
+def pair(csv_rows, pdf_rows, days: int = 1) -> tuple[list, list, list]:
+    """Emparelha movimentos iguais de duas fontes: mesmo tipo, título e quantidade, em datas próximas.
+
+    A hora difere alguns segundos entre o CSV e o extrato, por isso não serve de chave.
+    """
+    pool = defaultdict(list)
+    for r in pdf_rows:
+        pool[(r["kind"], r["isin"], Decimal(r["qty"]).normalize())].append(r)
+    both, alone = [], []
+    when = lambda r: datetime.fromisoformat(r["ts"])
+    for t in sorted(csv_rows, key=lambda t: t["ts"]):
+        near = [r for r in pool[(t["kind"], t["isin"], t["qty"].normalize())] if abs(when(r) - when(t)) <= timedelta(days=days)]
+        if near:
+            r = min(near, key=lambda r: (abs(Decimal(r["total"]) - t["total"]) > CENT, abs(when(r) - when(t))))
+            pool[(t["kind"], t["isin"], t["qty"].normalize())].remove(r)
+            both.append((t, r))
+        else:
+            alone.append(t)
+    return both, alone, [r for v in pool.values() for r in v]
+
+
+def cross_check(raw, pdfs, alias, csv_cov, act_cov, official) -> dict | None:
+    """Confronta o CSV com o extrato de atividade nos dias que ambos cobrem, e completa os dividendos do CSV."""
+    day = lambda t: date.fromisoformat(t["ts"][:10])
+    csv_rows = [t for t in raw if t["source"] == "csv"]
+    paid = [t for t in csv_rows if t["kind"] == "dividend"]
+    # o imposto retido vem arredondado no CSV; o extrato tem o valor exato e o país
+    for kind in ("activity", "annual"):
+        rows = [dict(kind="dividend", isin=_iso(alias, r), qty=r["qty"], ts=r["date"], total=r["net"], wht=r["wht"], country=r["country"])
+                for d in pdfs if d["payload"]["kind"] == kind for r in d["payload"]["dividends"] if r["date"]]
+        both, paid, _ = pair(paid, rows)
+        for t, r in both:
+            if abs(Decimal(r["total"]) - t["total"]) <= 2 * CENT:
+                t["total"], t["wht"] = Decimal(r["total"]), Decimal(r["wht"])
+            t["country"] = official.get((r["ts"][:4], t["isin"]), r["country"])
+    out = dict(orders=0, dividends=0, only_csv=[], only_pdf=[], differ=[])
+    for group, kinds in (("orders", ("buy", "sell")), ("dividends", ("dividend",))):
+        a = [t for t in csv_rows if t["kind"] in kinds and act_cov.has(group, day(t))]
+        if group == "orders":
+            b = [t for t in raw if t["source"] == "pdf" and t["kind"] in kinds and csv_cov.has(group, day(t))]
+        else:
+            seen: dict = defaultdict(list)
+            for d in pdfs:
+                if d["payload"]["kind"] == "activity":
+                    here = defaultdict(list)
+                    for r in d["payload"]["dividends"]:
+                        x = dict(kind="dividend", isin=_iso(alias, r), qty=r["qty"], ts=r["date"], total=r["net"], ticker=r["ticker"])
+                        if csv_cov.has(group, day(x)):
+                            here[(x["isin"], x["ts"], x["qty"], x["total"])].append(x)
+                    for k, v in here.items():
+                        seen[k] = max(seen[k], v, key=len)
+            b = [x for v in seen.values() for x in v]
+        both, only_a, only_b = pair(a, b)
+        out[group] = len(both)
+        row = lambda t: dict(ts=t["ts"], ticker=t["ticker"], kind=t["kind"], qty=float(t["qty"]), total=float(t["total"]))
+        out["only_csv"] += [row(t) for t in only_a if t["total"] or t["qty"]]
+        out["only_pdf"] += [row(t) for t in only_b]
+        out["differ"] += [row(t) | dict(other=float(r["total"])) for t, r in both if abs(abs(Decimal(r["total"])) - abs(t["total"])) > 2 * CENT]
+    return out if out["orders"] or out["dividends"] or out["only_csv"] or out["only_pdf"] else None
+
+
 def build(con, today: date):
-    """Devolve (movimentos, documentos, cobertura, câmbios, avisos, evidência de quantidades)."""
+    """Devolve (movimentos, documentos, cobertura, câmbios, avisos, evidência, ISIN antigos, confronto CSV/extrato)."""
     docs, fx, warnings = db.documents(con), Fx(con), []
     old_pdf = [d["filename"] for d in docs if d["stale"]]
     if old_pdf:
@@ -144,13 +205,19 @@ def build(con, today: date):
     raw = [t for t in db.load_txns(con) if t["doc_id"] not in stale_ids]
     pdfs, alias = fresh_pdfs(docs), aliases(docs, raw)
     csv_cov, cov = Coverage(docs, activity=False), Coverage(docs)
+    act_cov = Coverage([d for d in docs if d["type"] == "pdf"])
+    # o país da mesma empresa varia entre extratos; para o IRS vale o do extrato anual desse ano
+    official = {(r["date"][:4], _iso(alias, r)): r["country"] for d in pdfs if d["payload"]["kind"] == "annual"
+                for r in d["payload"]["dividends"] if r["date"] and r["country"]}
+    for t in raw:
+        t["approx"], t["isin"], t["country"] = False, _iso(alias, t), ""
+    cross = cross_check(raw, pdfs, alias, csv_cov, act_cov, official)
     csv_ids = {t["ext_id"] for t in raw if t["source"] == "csv" and t["ext_id"]}
     out, unconverted = [], defaultdict(int)
     for t in raw:
         day = date.fromisoformat(t["ts"][:10])
-        if t["source"] == "pdf" and ((t["ext_id"] and t["ext_id"] in csv_ids) or csv_cov.has(GROUPS.get(t["kind"], "cash"), day)):
+        if t["source"] == "pdf" and t["notes"] != "Conta CFD" and ((t["ext_id"] and t["ext_id"] in csv_ids) or csv_cov.has(GROUPS.get(t["kind"], "cash"), day)):
             continue
-        t["approx"], t["isin"], t["country"] = False, _iso(alias, t), ""
         if t["total_ccy"] != "EUR":
             rate = fx.eur(t["total_ccy"], t["ts"][:10])
             if rate is None:
@@ -182,9 +249,6 @@ def build(con, today: date):
             t["name"], t["ticker"] = names.get(t["isin"], t["name"]), tickers.get(t["isin"]) or t["ticker"]
 
     # dividendos: CSV, depois extrato de atividade, depois extrato anual
-    # o país da mesma empresa varia entre extratos; para o IRS vale o do extrato anual desse ano
-    official = {(r["date"][:4], _iso(alias, r)): r["country"] for d in pdfs if d["payload"]["kind"] == "annual"
-                for r in d["payload"]["dividends"] if r["date"] and r["country"]}
     undated, summaries, best = defaultdict(dict), {}, {}
     for d in pdfs:
         p = d["payload"]
@@ -257,4 +321,6 @@ def build(con, today: date):
                 evidence[isin].append((d["end"], "snapshot", {q.get(isin, ZERO)}))
     for v in evidence.values():
         v.sort(key=lambda e: (e[0], e[1]))
-    return out, docs, cov, fx, warnings, evidence, alias
+    if cross and cross["only_pdf"]:
+        warnings.append(f"{len(cross['only_pdf'])} movimentos do extrato de atividade não estão no CSV do mesmo período. Vê quais em Documentos.")
+    return out, docs, cov, fx, warnings, evidence, alias, cross

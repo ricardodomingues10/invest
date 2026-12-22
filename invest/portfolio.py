@@ -69,7 +69,7 @@ class Pricer:
             if sym and i["yahoo_ok"] and sym in hist and fx.eur(self.ccy.get(sym) or "", hist[sym][0][-1]) is not None:
                 self.series[isin] = (sym, *hist[sym])
         for t in txns:
-            if t["kind"] in ("buy", "sell") and t["qty"]:
+            if t["kind"] in ("buy", "sell") and t["qty"] and t["total"]:
                 d = t["ts"][:10]
                 net = abs(t["total"]) + (t["fees"] if t["kind"] == "sell" else -t["fees"])
                 self.tx[t["isin"]][0].append(d)
@@ -121,16 +121,82 @@ def xirr(flows: list[tuple[date, float]]) -> float | None:
     return (lo + hi) / 2
 
 
-def completeness(c, year: int, today: date | None = None) -> dict:
+def completeness(c, year: int, today: date | None = None, documents=None) -> dict:
     """Um ano está completo se um documento o cobrir de ponta a ponta, ou se o extrato anual o confirmar."""
     today, cov = today or date.today(), c["cov"]
     kinds = dict(orders=("buy", "sell"), dividends=("dividend",), interest=("interest",))
     full = {g: cov.full_year(g, year, today) or (cov.full_all(year, today) and not any(t["kind"] in k for t in c["txns"])) for g, k in kinds.items()}
-    for d, o in zip(c["docs"], _documents(c, today)):
+    for d, o in zip(c["docs"], documents or _documents(c, today)):
         if d["type"] == "pdf" and not d["stale"] and d["payload"]["kind"] == "annual" and d["year"] == year and d["payload"]["summary"]:
             full["dividends"] = full["interest"] = True          # traz todos os rendimentos do ano
             full["orders"] |= any(x["key"] == "result" and x["ok"] for x in o["check"])
     return full
+
+
+TAX_KEYS = ("result", "dividends_gross", "dividends_net", "wht", "interest", "lending")
+
+
+def _failing(documents, year: int) -> list[tuple[str, list[str]]]:
+    """Extratos do ano cujos totais não coincidem com os movimentos usados nas contas."""
+    out = []
+    for o in documents:
+        if o["type"] == "pdf" and not o["stale"] and o["start"] and o["start"][:4] <= str(year) <= o["end"][:4]:
+            tests = o["check"] or o["self"]          # sem movimentos com que comparar, vale a conferência interna
+            bad = [c["key"] for c in tests if not c["ok"] and c["key"] in TAX_KEYS]
+            if bad:
+                out.append((o["filename"], bad))
+    return out
+
+
+def irs(c, year: int, today: date | None = None) -> dict:
+    today = today or date.today()
+    documents = _documents(c, today)
+    return tax.report(year, c["txns"], c["book"], c["info"], c["settings"], today, completeness(c, year, today, documents), c["docs"],
+                      _failing(documents, year))
+
+
+def _status(c, documents, today: date) -> list[dict]:
+    """Por ano: que fontes há, o que foi conferido e o que falta para os números serem de confiança."""
+    if not c["txns"]:
+        return []
+    out = []
+    span = lambda kind: _ranges(c["docs"], kind)
+    csv_cov, act_cov = span("csv"), span("activity")
+    for year in range(int(c["txns"][0]["ts"][:4]), today.year + 1):
+        first = date.fromisoformat(c["txns"][0]["ts"][:10])
+        lo, hi = max(date(year, 1, 1), first), min(date(year, 12, 31), today)
+        has = lambda cov: "sim" if any(a <= lo and hi <= b + timedelta(days=2) for a, b in cov) else \
+            "parte" if any(a <= hi and b >= lo for a, b in cov) else "não"
+        annual = [o for d, o in zip(c["docs"], documents) if o["type"] == "pdf" and not o["stale"] and o["kind"] == "annual" and o["year"] == year]
+        checks = [x for o in annual for x in o["check"]]
+        held = [o["held"] for o in annual if o["held"]]
+        csv, act = has(csv_cov), has(act_cov)
+        bad = _failing(documents, year)
+        closed, missing = year < today.year, []
+        if "sim" not in (csv, act):
+            missing.append("movimentos do ano inteiro" if "parte" in (csv, act) else "CSV ou extrato de atividade")
+        if closed and not annual:
+            missing.append("extrato anual, para confirmar os totais")
+        if bad:
+            missing.append("resolver " + ", ".join(sorted({tax.NAMES[k] for _, v in bad for k in v})))
+        orphan = sorted({c["info"][d.isin]["ticker"] if d.isin in c["info"] else d.isin for d in c["book"].disposals
+                         if d.missing and str(d.sold)[:4] == str(year)})
+        if orphan:
+            missing.append("data e custo de compra de " + ", ".join(orphan))
+        off = sum(1 for h in held for x in h["diff"])
+        if off:
+            missing.append(f"explicar {off} {'posição' if off == 1 else 'posições'} do extrato anual que não coincide{'' if off == 1 else 'm'}")
+        level = "critical" if bad or orphan or "sim" not in (csv, act) and "parte" not in (csv, act) else "warning" if missing else "good" if closed else "info"
+        out.append(dict(year=year, csv=csv, activity=act, annual=bool(annual), closed=closed, checks=len(checks), ok=sum(x["ok"] for x in checks),
+                        held=sum(h["total"] - sum(1 for x in h["diff"] if x["pdf"]) for h in held), held_total=sum(h["total"] for h in held),
+                        missing=missing, level=level))
+    return out[::-1]
+
+
+def _ranges(docs, kind: str) -> list:
+    if kind == "csv":
+        return ledger.Coverage(docs, activity=False).by.get("orders", [])
+    return ledger.Coverage([d for d in docs if d["type"] == "pdf"]).by.get("orders", [])
 
 
 def add_months(d: date, n: int) -> date:
@@ -139,10 +205,10 @@ def add_months(d: date, n: int) -> date:
 
 
 def load(con, today: date) -> dict:
-    txns, docs, cov, fx, warnings, evidence, alias = ledger.build(con, today)
+    txns, docs, cov, fx, warnings, evidence, alias, cross = ledger.build(con, today)
     book = L.process(txns, evidence)
     info = instruments(con, txns, docs, alias)
-    return dict(txns=txns, docs=docs, cov=cov, fx=fx, warnings=warnings + book.warnings, alias=alias, book=book, info=info,
+    return dict(txns=txns, docs=docs, cov=cov, fx=fx, warnings=warnings + book.warnings, alias=alias, cross=cross, book=book, info=info,
                 settings=db.settings(con), pricer=Pricer(con, info, txns, book, fx))
 
 
@@ -230,7 +296,8 @@ def state(con, today: date | None = None) -> dict:
                  ccy=_group(opened, "ccy"), sector=_group(opened, "sector", lambda k: k or "Por classificar"))
     st = dict(today=iso, summary=summary, positions=positions, timeline=timeline, benchmark=bench, dividends=divs,
               allocation=alloc, costs=costs, decisions=decisions, warnings=c["warnings"], notes=book.notes, settings=s,
-              yearly=_yearly(txns, book), documents=_documents(c, today), gaps=_gaps(c["cov"], today))
+              yearly=_yearly(txns, book), documents=_documents(c, today), cross=c["cross"], gaps=_gaps(c["cov"], today))
+    st["status"] = _status(c, st["documents"], today)
     st["signals"] = _signals(st, book, info, today)
     return st
 
@@ -476,12 +543,14 @@ def _documents(c, today):
                      found=dict(orders=p["orders"], dividends=len(p["dividends"]), positions=len(p["positions"]), closed=len(p["closed"]),
                                 cfd=len(p["cfd"]["closed"])), check=[], held=None)
             cov = c["cov"]
-            if p["kind"] == "annual" and d["start"] and d["end"] and cov.has("orders", date.fromisoformat(d["end"])):
+            if d["start"] and d["end"] and cov.has("orders", date.fromisoformat(d["end"])):
                 rows = [t for t in c["txns"] if d["start"] <= t["ts"][:10] <= d["end"] and not t["approx"]]
                 tot = lambda f, *kinds: float(sum((f(t) for t in rows if t["kind"] in kinds), ZERO))
                 calc = dict(result=tot(lambda t: t["result"] or ZERO, "sell", "exchange"), dividends_gross=tot(lambda t: t["total"] + t["wht"], "dividend"),
                             dividends_net=tot(lambda t: t["total"], "dividend"), wht=tot(lambda t: t["wht"], "dividend"),
                             interest=tot(lambda t: t["total"], "interest"), lending=tot(lambda t: t["total"], "lending"))
+                if p["kind"] == "activity":
+                    calc["fx_fee"] = tot(lambda t: t["fees"], "buy", "sell")
                 pdfv = {k: float(v) for k, v in p["summary"].items()}
                 pdfv["interest"] = pdfv.get("interest", 0) + float(p["cfd"]["summary"].get("interest") or 0)
                 if "dividends" in pdfv and "dividends_net" not in pdfv:            # o PDF não diz se é bruto ou líquido

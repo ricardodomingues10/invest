@@ -52,6 +52,8 @@ def classify(action: str) -> str:
         return "fx"
     if "result adjustment" in a:
         return "adjust"
+    if re.search(r"spin.?off|distribution|bonus share|free share|stock award", a):
+        return "grant"
     if "fee" in a:
         return "fee"
     return "other"
@@ -154,6 +156,17 @@ def parse(data: bytes, filename: str = "") -> dict:
                 warnings.append(f"Linha {n}: retenção em {wht_ccy} sem câmbio utilizável ({row.get('Ticker')}).")
             else:
                 wht_acc = conv
+        if kind == "other" and not (row.get("ISIN") or "").strip() and not qty:
+            kind = "deposit" if total >= 0 else "withdrawal"      # movimento de dinheiro com nome novo
+        if kind == "grant":
+            kind = "buy" if qty > 0 else "other"
+            if kind == "buy":
+                warnings.append(f"Linha {n}: «{action}» de {row.get('Ticker')} tratada como aquisição por {abs(total)} {total_ccy}. "
+                                "Confirma o custo fiscal.")
+        if kind == "dividend" and fx and price and qty:
+            exact = min((price * qty * fx, price * qty / fx), key=lambda v: abs(v - total))
+            if abs(exact - total) <= Decimal("0.0051"):            # recupera a precisão dos dividendos de cêntimos
+                total = exact
         if kind == "other":
             warnings.append(f"Linha {n}: ação «{action}» não reconhecida ({row.get('Ticker') or 'sem ticker'}). "
                             "Confirma se altera a quantidade de ações.")
